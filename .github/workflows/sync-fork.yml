@@ -5,8 +5,7 @@ on:
     - cron: '0 0 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   sync:
@@ -14,7 +13,7 @@ jobs:
     steps:
       - name: Sync upstream
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_SYNC_TOKEN }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           gh repo sync "$GITHUB_REPOSITORY" --branch "$BRANCH"
