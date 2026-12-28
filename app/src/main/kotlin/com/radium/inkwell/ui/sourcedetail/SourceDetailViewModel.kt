@@ -22,6 +22,7 @@ import com.radium.inkwell.data.source.SourceLoginSessions
 import com.radium.inkwell.data.source.loginProfileName
 import com.radium.inkwell.data.source.sourceLoginHttpUrl
 import com.radium.inkwell.ui.components.MessageBus
+import com.radium.inkwell.ui.sourcemanage.tryReadingSamples
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -113,16 +114,16 @@ class SourceDetailViewModel internal constructor(
             val loaded = result.getOrNull()
             rule = loaded
             ruleError = result.exceptionOrNull()?.message?.take(120)
-            val searchable = loaded?.search != null
+            val search = loaded?.search
             _state.value = _state.value.copy(
                 loaded = true,
                 name = entity.name,
                 jsonText = pretty,
                 revision = loaded?.nativeRevision,
-                searchable = searchable,
+                searchable = search != null,
                 hasLogin = loaded?.hasLogin == true,
                 // 不能搜索的源要的是网址，预填的搜索词留着只会被当成网址去抓
-                testKeyword = if (searchable) _state.value.testKeyword else "",
+                testKeyword = if (search == null) "" else search.checkKeyWord?.trim().orEmpty().ifBlank { "剑" },
             )
         }
     }
@@ -403,7 +404,7 @@ class SourceDetailViewModel internal constructor(
         }
     }
 
-    /** 搜索→取第1本→详情→目录→第1章正文，一键冒烟；不能搜索的源从用户给的网址开始 */
+    /** 搜索→选样书→详情→目录→第1章正文，一键冒烟；不能搜索的源从用户给的网址开始 */
     fun testSearchChain() {
         val state = _state.value
         if (!state.loaded || state.missing || state.testing || state.repair != null) return
@@ -445,21 +446,30 @@ class SourceDetailViewModel internal constructor(
     }
 
     private suspend fun testReading(rule: BookSourceRule, input: String, repairing: Boolean, step: (String) -> Unit) {
-        val fromUrl = rule.search == null || repairing && input.toHttpUrlOrNull() != null
-        val hit = if (fromUrl) {
+        if (rule.search == null || repairing && input.toHttpUrlOrNull() != null) {
+            if (repairing) require(input.toHttpUrlOrNull() != null) { "请填写一本书的 HTTP(S) 网址" }
             step("· 从样书网址开始，跳过搜索")
-            null
-        } else {
-            val page = engine.search(rule, input)
-            step("✔ 搜索: ${page.items.size} 条结果")
-            val first = page.items.firstOrNull() ?: error("搜索无结果")
-            step("  首条: ${first.title} / ${first.author ?: "?"}")
-            first
+            return testBook(rule, input, emptyMap(), repairing, step)
         }
-        if (fromUrl && repairing) require(input.toHttpUrlOrNull() != null) { "请填写一本书的 HTTP(S) 网址" }
-        val bookUrl = hit?.bookUrl ?: input
+        val page = engine.search(rule, input)
+        step("✔ 搜索: ${page.items.size} 条结果")
+        page.tryReadingSamples(input, onMissing = { code ->
+            step("· 样书地址失效（HTTP $code），继续测试下一本")
+        }) { hit ->
+            step("  样书: ${hit.title} / ${hit.author ?: "?"}")
+            testBook(rule, hit.bookUrl, hit.variables, repairing, step)
+        }
+    }
+
+    private suspend fun testBook(
+        rule: BookSourceRule,
+        bookUrl: String,
+        variables: Map<String, String>,
+        repairing: Boolean,
+        step: (String) -> Unit,
+    ) {
         val (detail, toc) = netBookRepo.fetchDetailAndToc(
-            rule, bookUrl, hit?.variables.orEmpty(), trackReadHealth = false,
+            rule, bookUrl, variables, trackReadHealth = false,
         ) {
             step("✔ 已完成详情阶段")
         }

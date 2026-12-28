@@ -434,7 +434,7 @@ fun SourceManageScreen(
                     onDone = LocalDialogConfirm.current,
                 )
                 Text(
-                    "要一个几乎每个站都搜得出结果的常见词",
+                    "来源有指定校验词时优先使用，否则用这里的关键词",
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )

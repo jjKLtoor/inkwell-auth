@@ -6,6 +6,8 @@ import android.content.Intent
 import android.os.SystemClock
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.source.BookSourceEngine
+import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SourceFetchBudgets
 import com.radium.inkwell.core.source.withSourceFetchBudget
 import com.radium.inkwell.data.repo.BookSourceRepository
@@ -345,57 +347,17 @@ class SourceChecker(
         val keyword = rule.search?.checkKeyWord?.trim()?.takeIf { it.isNotEmpty() } ?: opts.keyword
         return runCatching {
             withTimeout(opts.timeoutMs) {
-                val hit = engine.search(rule, keyword).items.firstOrNull()
-                    ?: throw CheckFailed("搜索无结果")
+                val page = engine.search(rule, keyword)
+                if (page.items.isEmpty()) throw CheckFailed("搜索无结果")
                 if (!opts.checkDetail && !opts.checkToc && !opts.checkContent) {
                     return@withTimeout ok(chars = -1, startedAt)
                 }
 
-                step = CheckStep.DETAIL
-                val (detail, toc) = netBookRepo.fetchDetailAndToc(
-                    rule, hit.bookUrl, hit.variables, trackReadHealth = false, validation = true,
-                ) {
-                    step = CheckStep.TOC
+                // 整组样书共用一次搜索、一次超时和同一份响应预算。
+                val chars = page.tryReadingSamples(keyword) { hit ->
+                    checkSample(rule, hit, opts) { step = it }
                 }
-                if (!opts.checkToc && !opts.checkContent) return@withTimeout ok(chars = -1, startedAt)
-                if (toc.isEmpty()) throw CheckFailed("目录为空")
-                if (!opts.checkContent) return@withTimeout ok(chars = -1, startedAt)
-
-                step = CheckStep.CONTENT
-                val probes = listOfNotNull(
-                    toc.first(),
-                    toc.getOrNull(toc.size / 2).takeIf { toc.size > 1 },
-                )
-                // 正文探测只需要识别附近的章节地址，没必要把超大目录的所有 URL 再复制进 HashSet。
-                val urls = HashSet<String>(MAX_VALIDATION_CHAPTER_URLS + probes.size).apply {
-                    toc.asSequence().take(MAX_VALIDATION_CHAPTER_URLS).forEach { add(it.url) }
-                    probes.forEach { add(it.url) }
-                }
-                var best = 0
-                var lastError: Throwable? = null
-                for (chapter in probes) {
-                    val chars = runCatching {
-                        engine.getContent(
-                            rule, chapter.url, urls, chapter.variable,
-                            chapterTitle = chapter.title, chapterIndex = chapter.index,
-                            variables = detail.variables,
-                        )
-                            .elements
-                            .filterIsInstance<ContentElement.Paragraph>()
-                            .sumOf { it.text.length }
-                    }.getOrElse {
-                        // 取消（含外层 withTimeout 到点）必须放出去给外层那段判定：吞在这里的话，
-                        // 超时的源会被写成「正文为空」而不是超时，用户取消校验也会被记成失效。
-                        if (it is CancellationException) throw it
-                        lastError = it
-                        0
-                    }
-                    if (chars > best) best = chars
-                    if (best >= SHORT_CONTENT_CHARS) break
-                }
-                // 两章都抓不到：有报错就拿报错归类（「正文被拒」「正文超时」），没报错才是真的空
-                if (best == 0) throw (lastError ?: CheckFailed("正文为空"))
-                ok(best, startedAt)
+                ok(chars, startedAt)
             }
         }.getOrElse {
             // 用户点「取消校验」时，在飞的这些源抛的是 CancellationException。把它当成判定结果
@@ -417,6 +379,59 @@ class SourceChecker(
                 },
             )
         }
+    }
+
+    private suspend fun checkSample(
+        rule: BookSourceRule,
+        hit: SearchResult,
+        opts: CheckOptions,
+        onStep: (CheckStep) -> Unit,
+    ): Int {
+        onStep(CheckStep.DETAIL)
+        val (detail, toc) = netBookRepo.fetchDetailAndToc(
+            rule, hit.bookUrl, hit.variables, trackReadHealth = false, validation = true,
+        ) {
+            onStep(CheckStep.TOC)
+        }
+        if (!opts.checkToc && !opts.checkContent) return -1
+        if (toc.isEmpty()) throw CheckFailed("目录为空")
+        if (!opts.checkContent) return -1
+
+        onStep(CheckStep.CONTENT)
+        val probes = listOfNotNull(
+            toc.first(),
+            toc.getOrNull(toc.size / 2).takeIf { toc.size > 1 },
+        )
+        // 正文探测只需要识别附近的章节地址，没必要把超大目录的所有 URL 再复制进 HashSet。
+        val urls = HashSet<String>(MAX_VALIDATION_CHAPTER_URLS + probes.size).apply {
+            toc.asSequence().take(MAX_VALIDATION_CHAPTER_URLS).forEach { add(it.url) }
+            probes.forEach { add(it.url) }
+        }
+        var best = 0
+        var lastError: Throwable? = null
+        for (chapter in probes) {
+            val chars = runCatching {
+                engine.getContent(
+                    rule, chapter.url, urls, chapter.variable,
+                    chapterTitle = chapter.title, chapterIndex = chapter.index,
+                    bookUrl = hit.bookUrl, variables = detail.variables,
+                )
+                    .elements
+                    .filterIsInstance<ContentElement.Paragraph>()
+                    .sumOf { it.text.length }
+            }.getOrElse {
+                // 取消（含外层 withTimeout 到点）必须放出去给外层那段判定：吞在这里的话，
+                // 超时的源会被写成「正文为空」而不是超时，用户取消校验也会被记成失效。
+                if (it is CancellationException) throw it
+                lastError = it
+                0
+            }
+            if (chars > best) best = chars
+            if (best >= SHORT_CONTENT_CHARS) break
+        }
+        // 两章都抓不到：有报错就拿报错归类（「正文被拒」「正文超时」），没报错才是真的空
+        if (best == 0) throw (lastError ?: CheckFailed("正文为空"))
+        return best
     }
 
     /**
