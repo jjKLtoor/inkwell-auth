@@ -101,6 +101,7 @@ val appModule = module {
         val chinese = get<IcuChineseConverter>()
         BookSourceEngine(
             http = get(),
+            ruleParsers = getAll(),
             scriptRuntime = get(),
             renderer = get(),
             globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
@@ -115,6 +116,7 @@ val appModule = module {
         val chinese = get<IcuChineseConverter>()
         com.radium.inkwell.core.source.detect.SiteAnalyzer(
             http = get(),
+            ruleParsers = getAll(),
             renderer = get(),
             scriptRuntime = get(),
             globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },

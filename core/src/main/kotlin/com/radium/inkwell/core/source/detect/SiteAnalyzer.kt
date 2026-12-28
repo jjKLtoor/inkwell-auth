@@ -18,6 +18,7 @@ import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SearchRuleSet
 import com.radium.inkwell.core.source.SourceException
 import com.radium.inkwell.core.source.SourceHttpClient
+import com.radium.inkwell.core.source.SourceRuleParser
 import com.radium.inkwell.core.source.TocRuleSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -100,13 +101,14 @@ class SiteAnalyzer(
     private val scriptRuntime: ScriptRuntime? = null,
     private val globalPurify: (source: BookSourceRule, bookTitle: String) -> List<PurifyRule> = { _, _ -> emptyList() },
     private val projectSimplified: ((String) -> Purifier.TextProjection)? = null,
+    private val ruleParsers: List<SourceRuleParser> = emptyList(),
 ) {
 
     /**
      * 搜索的抓取与验证走一个不带脚本、不带渲染的引擎：生成的搜索规则里没有脚本，
      * 搜索也从不走渲染回退（会向上百个源扇出）—— 这里跑得通，正式引擎里就跑得通。
      */
-    private val engine = BookSourceEngine(http)
+    private val engine = BookSourceEngine(http, ruleParsers = ruleParsers)
 
     /** 公开入口自己切 IO（与 [com.radium.inkwell.core.source.BookSourceEngine] 同约定），调用方在哪个线程都安全 */
     suspend fun analyzeBook(url: String): BookPageAnalysis = withContext(Dispatchers.IO) {
@@ -193,6 +195,7 @@ class SiteAnalyzer(
         val traces = java.util.Collections.synchronizedList(ArrayList<RuleTrace>())
         val eng = BookSourceEngine(
             http,
+            ruleParsers = ruleParsers,
             globalPurify = globalPurify,
             projectSimplified = projectSimplified,
             trace = object : RuleTraceCollector {

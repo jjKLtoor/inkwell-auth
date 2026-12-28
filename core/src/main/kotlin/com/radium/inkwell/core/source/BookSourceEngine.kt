@@ -162,8 +162,10 @@ class BookSourceEngine(
     private val renderer: PageRenderer? = null,
     private val sessionStore: SourceSessionStore? = null,
     private val projectSimplified: ((String) -> Purifier.TextProjection)? = null,
+    ruleParsers: List<SourceRuleParser> = emptyList(),
 ) {
 
+    private val parsers = SourceRuleParsers(ruleParsers)
     private val jsHttp = com.radium.inkwell.core.source.js.EngineJsHttp(http)
     private val publicNative = NativeBookSourceRuntime(http, projectSimplified)
     private val evaluator = RuleEvaluator(
@@ -1285,7 +1287,7 @@ class BookSourceEngine(
         name: String = "list",
     ): List<EvalContext> =
         try {
-            val nodes = evaluator.evalToNodes(ctx.nativeRules?.list(rule) ?: LegadoRuleAnalyzer.analyze(rule), ctx)
+            val nodes = evaluator.evalToNodes(parsers.resolve(ctx, SourceRuleParser.Target.LIST, rule), ctx)
             trace?.onRule(RuleTrace(stage, name, rule, "${nodes.size} 个节点"))
             nodes
         } catch (e: Exception) {
@@ -1321,7 +1323,7 @@ class BookSourceEngine(
     private fun evalUrlFields(stage: String, name: String, rule: String?, ctx: EvalContext): List<String> {
         if (rule.isNullOrBlank()) return emptyList()
         return try {
-            val node = ctx.nativeRules?.field(rule) ?: LegadoRuleAnalyzer.analyze(rule)
+            val node = parsers.resolve(ctx, SourceRuleParser.Target.FIELD, rule)
             val values = flattenUrlResults(evaluator.evalToStrings(node, ctx))
             trace?.onRule(RuleTrace(stage, name, rule, values.joinToString(" | ").take(200)))
             values
@@ -1335,7 +1337,7 @@ class BookSourceEngine(
     private fun evalField(stage: String, name: String, rule: String?, ctx: EvalContext): String? {
         if (rule.isNullOrBlank()) return null
         return try {
-            val value = evaluator.evalToString(ctx.nativeRules?.field(rule) ?: LegadoRuleAnalyzer.analyze(rule), ctx)
+            val value = evaluator.evalToString(parsers.resolve(ctx, SourceRuleParser.Target.FIELD, rule), ctx)
             trace?.onRule(RuleTrace(stage, name, rule, value?.take(200)))
             value
         } catch (e: Exception) {

@@ -10,6 +10,12 @@ java {
 }
 
 tasks.test {
+    // 快照更新后必须重跑，不能复用上次未提供样本时跳过测试的结果。
+    for (name in listOf("INKWELL_AUTH_SNAPSHOT", "INKWELL_LEGADO_MIGRATION_SAMPLE")) {
+        providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }?.let {
+            inputs.file(rootProject.file(it)).withPropertyName(name).withPathSensitivity(PathSensitivity.NONE)
+        }
+    }
     inputs.dir(rootProject.layout.projectDirectory.dir("docs/book-source-v1/fixtures"))
         .withPropertyName("bookSourceFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
     // IcuRegexCompatTest 扫的是**整个仓库**的 .kt（app、reader 里的正则在真机上一样会炸），可 Gradle 只认 core 自己的
