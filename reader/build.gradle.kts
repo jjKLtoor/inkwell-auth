@@ -10,7 +10,7 @@ android {
     compileSdkMinor = 2
 
     defaultConfig {
-        minSdk = 33
+        minSdk = 30
     }
 
     compileOptions {

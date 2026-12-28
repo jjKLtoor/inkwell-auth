@@ -1,5 +1,8 @@
 package com.radium.inkwell.reader.flip
 
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -14,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,15 +40,28 @@ import com.radium.inkwell.reader.api.TapZones
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.render.DialogueHighlight
+import com.radium.inkwell.reader.render.PageAnnotationHit
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.TextSelection
+import com.radium.inkwell.reader.render.annotationAt
 import com.radium.inkwell.reader.render.drawPageItems
 import com.radium.inkwell.reader.render.extendSelection
 import com.radium.inkwell.reader.render.imageAt
 import com.radium.inkwell.reader.render.selectWordAt
 
+/** 仅在保存位置或主动跳转时读写，滚动过程中仍由图层消费位移。 */
+class ScrollPageState {
+    internal val offset = mutableFloatStateOf(0f)
+    val hiddenTopPx: Float get() = (-offset.floatValue).coerceAtLeast(0f)
+
+    fun resetOffset() {
+        offset.floatValue = 0f
+    }
+}
+
 /**
- * 滚动阅读：与仿真/覆盖同一套分页，用 [pageOffset] 在 prev/cur/next 三页上滑。
+ * 滚动阅读与仿真/覆盖共用分页。下一页太短时再接一张 [afterNext]，补满视口。
  * 越过当前页内容高就 [onFlip]，菜单标题跟 [showPage] 走，不会和正文错章。
  */
 @Composable
@@ -68,6 +85,7 @@ fun ScrollPageReader(
      * 点在真图上照旧翻页 / 开菜单，由调用方返回 false。
      */
     onImageTap: ((PageItem.ImageBox) -> Boolean)? = null,
+    onAnnotationTap: ((PageAnnotationHit) -> Boolean)? = null,
     /** 长按一张图（看大图）。null = 不接长按 */
     onImageLongPress: ((PageItem.ImageBox) -> Unit)? = null,
     onTrace: (ReaderTrace) -> Unit = {},
@@ -77,13 +95,19 @@ fun ScrollPageReader(
     /** 回传选区所在的页、该页相对普通翻页坐标的纵向偏移、选区。 */
     onTextSelection: ((PageSpec, Float, TextSelection) -> Unit)? = null,
     onClearSelection: () -> Unit = {},
+    waitingForPage: Boolean = false,
+    onScroll: () -> Unit = {},
+    afterNext: RenderablePage? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+    scrollState: ScrollPageState = remember { ScrollPageState() },
 ) {
     val traceLatest = rememberUpdatedState(onTrace)
     fun trace(action: ReaderTrace.Action, dir: FlipDirection? = null) {
         traceLatest.value(ReaderTrace(action, dir))
     }
 
-    val offset = remember { mutableFloatStateOf(0f) }
+    val offset = scrollState.offset
     var size by remember { mutableStateOf(IntSize.Zero) }
     // 翻页已经要了、新页还没进组合（非 null 期间滚动只攒进 leftover，见滚动回调开头）；新页进来那一帧据它接上 leftover
     var pendingFlip by remember { mutableStateOf<FlipDirection?>(null) }
@@ -92,6 +116,8 @@ fun ScrollPageReader(
     // 后看到新页（跨章要等分页，几乎必然）时 effect 会再翻一次 —— 而 ViewModel 读的是已经前进过的页，
     // 结果是跳过新章第一页，或同一章被重复加载。
     var pendingDispatched by remember { mutableStateOf(false) }
+    var pendingWithoutNeighbor by remember { mutableStateOf(false) }
+    var handoffStart by remember { mutableStateOf<Float?>(null) }
     val currentLatest = rememberUpdatedState(current)
     val prevLatest = rememberUpdatedState(prev)
     val nextLatest = rememberUpdatedState(next)
@@ -103,13 +129,16 @@ fun ScrollPageReader(
     val tapZonesLatest = rememberUpdatedState(tapZones)
     // 与 onFlip 一样取最新：点按的 pointerInput 不以回调为 key，直接捕获会一直拿着第一次组合时的那个
     val onCenterTapLatest = rememberUpdatedState(onCenterTap)
+    val waitingForPageLatest = rememberUpdatedState(waitingForPage)
+    val onScrollLatest = rememberUpdatedState(onScroll)
     val onImageTapLatest = rememberUpdatedState(onImageTap)
+    val onAnnotationTapLatest = rememberUpdatedState(onAnnotationTap)
     val onImageLongPressLatest = rememberUpdatedState(onImageLongPress)
     val onTextSelectionLatest = rememberUpdatedState(onTextSelection)
     val onClearSelectionLatest = rememberUpdatedState(onClearSelection)
     val selectionActive = textSelection != null
     val selectionActiveLatest = rememberUpdatedState(selectionActive)
-    val placements = remember(current, prev, next) { scrollPagePlacements(current, prev, next) }
+    val placements = remember(current, prev, next, afterNext) { scrollPagePlacements(current, prev, next, afterNext) }
     val placementsLatest = rememberUpdatedState(placements)
 
     val leftover = remember { mutableFloatStateOf(0f) }
@@ -119,15 +148,26 @@ fun ScrollPageReader(
     val pageKey = current?.spec?.chapterIndex to current?.spec?.pageIndexInChapter
     var seenPageKey by remember { mutableStateOf(pageKey) }
     if (pageKey != seenPageKey) {
+        val outgoingKey = seenPageKey
         seenPageKey = pageKey
         // 换页当帧就把 leftover 接上。先归零再等 LaunchedEffect 补，中间会闪一帧页顶。
         val extra = leftover.floatValue
         val incoming = pendingFlip
+        fun RenderablePage?.isOutgoingPage() =
+            this != null && spec.chapterIndex == outgoingKey.first && spec.pageIndexInChapter == outgoingKey.second
+        // 慢速跨章时仍从刚才看到的位置开始，让加载完的下一页滚进视口。
+        handoffStart = if (pendingWithoutNeighbor) when {
+            incoming == FlipDirection.FORWARD && prev.isOutgoingPage() -> offset.floatValue + scrollPageHeight(prev)
+            incoming == FlipDirection.BACKWARD && next.isOutgoingPage() -> offset.floatValue - scrollPageHeight(current)
+            else -> null
+        } else null
         leftover.floatValue = 0f
         pendingFlip = null
+        pendingWithoutNeighbor = false
         heldDeltas[0] = 0
-        if (incoming == null || extra == 0f) {
-            offset.floatValue = 0f
+        val handoff = handoffStart
+        if (handoff != null || incoming == null || extra == 0f) {
+            offset.floatValue = handoff ?: 0f
         } else if (leftoverChain >= 8) {
             offset.floatValue = 0f
         } else {
@@ -144,8 +184,13 @@ fun ScrollPageReader(
                 viewportHeight = layout.contentHeightPx,
             )
             offset.floatValue = step.drawOffset
-            leftover.floatValue = step.leftover
             pendingFlip = step.flip
+            pendingWithoutNeighbor = when (step.flip) {
+                FlipDirection.FORWARD -> scrollPageHeight(next) <= 0f
+                FlipDirection.BACKWARD -> scrollPageHeight(prev) <= 0f
+                null -> false
+            }
+            leftover.floatValue = if (pendingWithoutNeighbor) 0f else step.leftover
             pendingDispatched = false
         }
     }
@@ -157,6 +202,7 @@ fun ScrollPageReader(
         if (leftoverChain >= 8) {
             leftover.floatValue = 0f
             pendingFlip = null
+            pendingWithoutNeighbor = false
             return@LaunchedEffect
         }
         leftoverChain++
@@ -169,7 +215,8 @@ fun ScrollPageReader(
     }
 
     val scrollableState = rememberScrollableState { composeDelta ->
-        if (selectionActiveLatest.value) return@rememberScrollableState 0f
+        if (selectionActiveLatest.value || waitingForPageLatest.value) return@rememberScrollableState 0f
+        if (composeDelta != 0f) onScrollLatest.value()
         // scrollable 默认 reverseDirection=false：正 delta = 手指下滑，与 pageOffset 同号。
         val drag = composeDelta
         // 翻页已经交出去、新页还没进组合：手里的 current / prev / next 和 offset 还是翻之前那一窗的，
@@ -177,14 +224,21 @@ fun ScrollPageReader(
         // 中间那页整个没露面（被反馈过「滚动时会自己往上跳几行」）。惯性快滑必中：新页要等下一帧重组才进来，
         // 而下一帧惯性的那一下位移是在重组**之前**送到的（同一帧里先推动画、后重组）。
         // 所以先把位移攒进 leftover、画面停在页界上（这时看到的正是新页的页顶），新页进来那一帧一并接上。
-        if (pendingFlip != null) {
-            if (++heldDeltas[0] <= FLIP_PENDING_MAX_DELTAS) {
+        val pending = pendingFlip
+        if (pending != null) {
+            val neighborArrived = pendingWithoutNeighbor && when (pending) {
+                FlipDirection.FORWARD -> scrollPageHeight(nextLatest.value) > 0f
+                FlipDirection.BACKWARD -> scrollPageHeight(prevLatest.value) > 0f
+            }
+            if (!neighborArrived && ++heldDeltas[0] <= FLIP_PENDING_MAX_DELTAS) {
+                if (pendingWithoutNeighbor) return@rememberScrollableState 0f
                 leftover.floatValue += drag
                 // 照单全收：返回少了，惯性当成撞墙就停了
                 return@rememberScrollableState composeDelta
             }
             // 攒了这么多下新页还没来：这一下 ViewModel 没接（本章还在往后排，翻不过去），别把画面一直冻在页界上
             pendingFlip = null
+            pendingWithoutNeighbor = false
             leftover.floatValue = 0f
         }
         val spec = layoutLatest.value
@@ -207,20 +261,32 @@ fun ScrollPageReader(
         )
         offset.floatValue = step.drawOffset
         if (step.flip != null) {
-            leftover.floatValue = step.leftover
+            val ready = if (step.flip == FlipDirection.FORWARD) nextH > 0f else prevH > 0f
+            pendingWithoutNeighbor = !ready
+            leftover.floatValue = if (ready) step.leftover else 0f
             pendingFlip = step.flip
             pendingDispatched = true
             heldDeltas[0] = 0
             trace(ReaderTrace.Action.SCROLL_BOUNDARY, step.flip)
             onFlipLatest.value(step.flip)
-            return@rememberScrollableState composeDelta
+            return@rememberScrollableState if (ready) composeDelta else step.drawOffset - before
         }
         val applied = step.drawOffset - before
         if (drag == 0f) 0f else composeDelta * (applied / drag)
     }
 
+    LaunchedEffect(pageKey, handoffStart) {
+        val start = handoffStart ?: return@LaunchedEffect
+        scrollableState.scroll {
+            animate(start, 0f, animationSpec = tween(CHAPTER_HANDOFF_MS, easing = LinearOutSlowInEasing)) { value, _ ->
+                offset.floatValue = value
+            }
+        }
+    }
+
     // 点按翻页与读屏的翻页动作走同一条路：先记下 pendingFlip（换页那帧据此接上 leftover），再交给 onFlip
     fun flipBy(dir: FlipDirection) {
+        if (waitingForPageLatest.value) return
         val can = when (dir) {
             FlipDirection.BACKWARD -> hasPrevLatest.value
             FlipDirection.FORWARD -> hasNextLatest.value
@@ -230,6 +296,7 @@ fun ScrollPageReader(
             leftover.floatValue = 0f
             pendingFlip = dir
             pendingDispatched = true
+            pendingWithoutNeighbor = false
             heldDeltas[0] = 0
             onFlipLatest.value(dir)
         } else {
@@ -316,6 +383,10 @@ fun ScrollPageReader(
                         it.page.imageAt(pos.x, pos.y, spec, originY = scrollContentTop(spec) + scrollOffset + it.offsetY)
                     }
                     if (image != null && onImageTapLatest.value?.invoke(image) == true) return@awaitEachGesture
+                    val annotation = placement?.let {
+                        it.page.annotationAt(pos.x, pos.y, spec, originY = scrollContentTop(spec) + scrollOffset + it.offsetY)
+                    }
+                    if (annotation != null && onAnnotationTapLatest.value?.invoke(annotation) == true) return@awaitEachGesture
                     tapAction(
                         pos.x, pos.y, size.width.toFloat(), size.height.toFloat(),
                         tapZonesLatest.value, enabled = clickToFlipLatest.value,
@@ -340,14 +411,19 @@ fun ScrollPageReader(
             ) {
                 for (placement in placements) {
                     val page = placement.page
-                    ScrollPageLayer(
-                        page, layout, theme, baseY = contentTop + placement.offsetY, offset = offset,
-                        selection = when {
-                            page.spec == selectedPage -> textSelection
-                            !selectionActive && page.spec == current.spec -> highlight
-                            else -> null
-                        },
-                    )
+                    // 相邻页切成当前页时沿用它原来的图层。
+                    key(page.spec.chapterIndex, page.spec.pageIndexInChapter) {
+                        ScrollPageLayer(
+                            page, layout, theme, baseY = contentTop + placement.offsetY, offset = offset,
+                            dialogue = dialogue,
+                            showBookTextColor = showBookTextColor,
+                            selection = when {
+                                page.spec == selectedPage -> textSelection
+                                !selectionActive && page.spec == current.spec -> highlight
+                                else -> null
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -370,13 +446,15 @@ private fun ScrollPageLayer(
     baseY: Float,
     offset: FloatState,
     selection: TextSelection? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
 ) {
     Spacer(
         Modifier
             .fillMaxSize()
             .graphicsLayer { translationY = baseY + offset.floatValue }
             .drawBehind {
-                drawPageItems(page, layout, theme, originY = 0f, selection = selection)
+                drawPageItems(page, layout, theme, originY = 0f, selection = selection, dialogue = dialogue, showBookTextColor = showBookTextColor)
             },
     )
 }
@@ -387,3 +465,4 @@ private fun ScrollPageLayer(
  * 按下数而不按毫秒：主线程卡一下（GC）时一帧能拖几百毫秒，按时间算会在新页进来前放手，又翻出第二页。
  */
 private const val FLIP_PENDING_MAX_DELTAS = 8
+private const val CHAPTER_HANDOFF_MS = 200

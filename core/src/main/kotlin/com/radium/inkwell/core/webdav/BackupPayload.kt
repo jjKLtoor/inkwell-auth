@@ -1,10 +1,14 @@
 package com.radium.inkwell.core.webdav
 
+import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.ByteArrayOutputStream
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.InputStream
 import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 
 /**
  * WebDAV 备份载荷：书架元数据 + 阅读进度 + 书源 + 净化规则 + 应用/阅读设置。
@@ -21,6 +25,7 @@ data class BackupPayload(
     val books: List<BackupBook> = emptyList(),
     val sources: List<BackupSource> = emptyList(),
     val replaceRules: List<BackupReplaceRule> = emptyList(),
+    /** 仅透传旧版的远端订阅。改写共享文件或合并多台旧设备的快照时，保留它们的规则和删除记录。 */
     val rssSources: List<BackupRssSource> = emptyList(),
     /** 阅读排版设置；整块 LWW */
     val readerSettings: BackupSettings? = null,
@@ -88,7 +93,7 @@ data class BackupRssSource(
 )
 
 /** 同一修订的默认值可能由旧客户端导入时补上，优先保留另一端已有的元数据。 */
-fun mergeBackupRssSource(local: BackupRssSource, remote: BackupRssSource): BackupRssSource {
+private fun mergeBackupRssSource(local: BackupRssSource, remote: BackupRssSource): BackupRssSource {
     val (newer, older) = if (remote.updatedAt > local.updatedAt) remote to local else local to remote
     val sameRevision = newer.updatedAt == older.updatedAt &&
         newer.name == older.name && newer.enabled == older.enabled &&
@@ -124,9 +129,12 @@ data class BackupReplaceRule(
     val updatedAt: Long = 0,
     /** 软删除墓碑，语义见 [BackupBook.deleted] */
     val deleted: Boolean = false,
+    /** 简体匹配规则的查询。旧客户端读到的 [pattern] 为空，规则会被跳过。 */
+    val simplifiedPattern: String? = null,
 )
 
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class BackupBook(
     val id: String,
     val type: Int,
@@ -163,15 +171,32 @@ data class BackupBook(
      * 没有它的话，删除在多设备间根本留不住：合并是「并集」，本地删掉的东西远端还在，
      * 下次同步就被当成「别的设备新加的」原样补回来。
      *
-     * **合并逻辑不用为它开特例** —— 删除就是一次普通的 updatedAt 更新，
-     * 现有的 LWW 自然能裁决：本地 deleted@T2 vs 远端 alive@T1，T2 大就保持删除。
+     * 是否删除按 updatedAt 裁决。墓碑不携带阅读位置，也不能把旧位置带给重新加入的书。
      *
      * 老备份没有这个键 → 默认 false，读起来还是活的，不影响。
      */
     val deleted: Boolean = false,
     /** 主动移出书架；保留阅读记录，不触发远端文件删除。 */
     val removedFromShelf: Boolean = false,
+    /** 自定义显示作者；旧备份缺字段按 null 处理，不覆盖原始 author 查重键。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val customAuthor: String? = null,
+    /** 个人评分（0 = 未评分，1..10 = 0.5..5.0 星）；旧备份缺字段按 0 处理。 */
+    val rating: Int = 0,
+    /** 迁入后尚未首刷目录。空串也需要补详情变量，旧备份缺字段按 null 处理。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pendingChapterTitle: String? = null,
 )
+
+/** 兼容仍在墓碑中保留位置的旧备份。 */
+fun BackupBook.clearDeletedProgress(): BackupBook = if (!deleted) this else copy(
+    readChapterIndex = 0, readCharOffset = 0, readAt = 0, pendingChapterTitle = null,
+    customAuthor = null, rating = 0,
+)
+
+/** 旧版书源软删除墓碑无需携带完整规则正文；保留合法空对象兼容老版本小说源校验。 */
+fun BackupSource.clearDeletedJson(): BackupSource =
+    if (!deleted || json == "{}" || id.startsWith(NATIVE_SOURCE_ID_PREFIX)) this else copy(json = "{}")
 
 @Serializable
 data class BackupSource(
@@ -187,25 +212,62 @@ data class BackupSource(
     val deleted: Boolean = false,
 )
 
+/** 旧版 WebDAV 主备份和自备盘 legacy 快照共用的 gzip 压缩上限。 */
+const val LEGACY_BACKUP_MAX_BYTES = 32 * 1024 * 1024
+private const val LEGACY_BACKUP_DECODED_LIMIT = 64 * 1024 * 1024
+
 object BackupCodec {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    fun encode(payload: BackupPayload): ByteArray {
-        val raw = json.encodeToString(BackupPayload.serializer(), payload).toByteArray()
-        val out = ByteArrayOutputStream()
-        GZIPOutputStream(out).use { it.write(raw) }
-        return out.toByteArray()
+    @OptIn(ExperimentalSerializationApi::class)
+    fun encode(payload: BackupPayload): ByteArray = withBackupEncodeMemoryGuard {
+        encodeBackupGzip(
+            rawLimit = LEGACY_BACKUP_DECODED_LIMIT,
+            rawLimitMessage = "旧备份解压后超过 64 MiB",
+            compressedLimit = LEGACY_BACKUP_MAX_BYTES,
+            compressedLimitMessage = "旧备份超过 32 MiB",
+        ) { output -> json.encodeToStream(BackupPayload.serializer(), payload, output) }
     }
 
     fun decode(bytes: ByteArray): BackupPayload {
-        val raw = GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
-        return json.decodeFromString(BackupPayload.serializer(), String(raw, Charsets.UTF_8)).also {
-            require(it.version in 1..2) { "远端备份版本不受支持，请升级应用后再同步" }
+        if (bytes.size > LEGACY_BACKUP_MAX_BYTES) throw BackupLimitExceededException("旧备份超过 32 MiB")
+        return decode(bytes.inputStream())
+    }
+
+    /** Decodes a bounded compressed response without materializing its compressed bytes. */
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun decode(input: InputStream): BackupPayload = withBackupDecodeMemoryGuard {
+        GZIPInputStream(input).use { gzip ->
+            val raw = LimitedBackupInputStream(
+                gzip, LEGACY_BACKUP_DECODED_LIMIT,
+                "旧备份解压后超过 64 MiB",
+                throwIllegalArgument = true,
+            )
+            json.decodeFromStream(BackupPayload.serializer(), raw).also {
+                raw.drainBackupStream()
+                require(it.version in 1..2) { "远端备份版本不受支持，请升级应用后再同步" }
+            }
         }
     }
+}
+
+/**
+ * 流式编码仍可能在对象图、GZIP 缓冲或最终压缩结果分配时触发 [OutOfMemoryError]。
+ * 自动同步需要把它降级成可记录、可退避的同步失败。
+ */
+internal inline fun <T> withBackupEncodeMemoryGuard(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw java.io.IOException("备份编码时内存不足，本次同步已跳过", e)
+}
+
+internal inline fun <T> withBackupDecodeMemoryGuard(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw java.io.IOException("备份解码时内存不足，本次同步已跳过", e)
 }
 
 /**
@@ -233,7 +295,6 @@ object BackupMerger {
         val changedBooks: List<BackupBook>,
         val changedSources: List<BackupSource>,
         val changedReplaceRules: List<BackupReplaceRule>,
-        val changedRssSources: List<BackupRssSource>,
         /** 远端更新（需要写回本地）；null = 本地的更新或一样新 */
         val readerSettings: BackupSettings?,
         val appSettings: BackupSettings?,
@@ -255,7 +316,7 @@ object BackupMerger {
                 l == null -> r!!
                 r == null -> l
                 else -> mergeBook(l, r)
-            }
+            }.clearDeletedProgress()
         }
         val changedBooks = mergedBooks.filter { it != localBooks[it.id] }
 
@@ -268,20 +329,20 @@ object BackupMerger {
                 l == null -> r!!
                 r == null -> l
                 else -> if (r.updatedAt > l.updatedAt) r else l
-            }
+            }.clearDeletedJson()
         }
         val changedSources = mergedSources.filter { it != localSources[it.id] }
 
         val localRules = local.replaceRules.associateBy { it.id }
         val remoteRules = remote.replaceRules.associateBy { it.id }
         val mergedRules = (localRules.keys + remoteRules.keys).map { id ->
-            val l = localRules[id]
-            val r = remoteRules[id]
-            when {
-                l == null -> r!!
-                r == null -> l
-                else -> if (r.updatedAt > l.updatedAt) r else l
-            }
+            val l = localRules[id] ?: return@map remoteRules.getValue(id)
+            val r = remoteRules[id] ?: return@map l
+            val (winner, other) = if (r.updatedAt > l.updatedAt) r to l else l to r
+            // 任一端都可能只保存了旧版占位记录。启停、删除等字段仍以胜出记录为准。
+            if (winner.pattern.isEmpty() && winner.simplifiedPattern == null && other.simplifiedPattern != null) {
+                winner.copy(simplifiedPattern = other.simplifiedPattern)
+            } else winner
         }
         val changedRules = mergedRules.filter { it != localRules[it.id] }
 
@@ -296,7 +357,6 @@ object BackupMerger {
                 else -> mergeBackupRssSource(l, r)
             }
         }
-        val changedRss = mergedRss.filter { it != localRss[it.id] }
 
         val localStats = local.readingStats.associateBy { it.key }
         val mergedStats = mergeReadingStats(local.readingStats, remote.readingStats)
@@ -313,7 +373,6 @@ object BackupMerger {
             changedBooks = changedBooks,
             changedSources = changedSources,
             changedReplaceRules = changedRules,
-            changedRssSources = changedRss,
             // 只有远端确实更新时才回写本地；否则别拿一份等价的设置去覆盖用户当前的
             readerSettings = readerWinner?.takeIf { it != local.readerSettings },
             appSettings = remote.appSettings
@@ -373,6 +432,7 @@ object BackupMerger {
      */
     private fun mergeBook(l: BackupBook, r: BackupBook): BackupBook {
         val meta = if (r.updatedAt > l.updatedAt) r else l
+        if (l.deleted || r.deleted) return meta
         // 封面不走 LWW，走「谁有算谁的」：它不是用户改得动的状态，null 只意味着
         // 「这台机器还没拿到」。按 LWW 裁的话，接收端只要读过一次书（updatedAt 一更新），
         // 本地那条空封面就会一直赢下去，封面永远补不回来。
@@ -384,6 +444,7 @@ object BackupMerger {
                 readChapterIndex = progress.readChapterIndex,
                 readCharOffset = progress.readCharOffset,
                 readAt = progress.readAt,
+                pendingChapterTitle = progress.pendingChapterTitle,
                 coverUrl = coverUrl,
                 localFileHash = localFileHash,
             )
@@ -403,6 +464,7 @@ object BackupMerger {
             readChapterIndex = position.readChapterIndex,
             readCharOffset = position.readCharOffset,
             readAt = position.readAt,
+            pendingChapterTitle = position.pendingChapterTitle,
             coverUrl = coverUrl,
             localFileHash = localFileHash,
         )

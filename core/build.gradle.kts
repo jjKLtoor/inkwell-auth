@@ -10,13 +10,16 @@ java {
 }
 
 tasks.test {
+    inputs.dir(rootProject.layout.projectDirectory.dir("docs/book-source-v1/fixtures"))
+        .withPropertyName("bookSourceFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
     // IcuRegexCompatTest 扫的是**整个仓库**的 .kt（app、reader 里的正则在真机上一样会炸），可 Gradle 只认 core 自己的
     // 源码是输入：只改了 app 时 :core:test 被当成 UP-TO-DATE 跳过，本地全绿、CI 一跑才挂（0.5.1-beta.12 栽过）。
     // 把那些文件也声明成输入，改了哪个模块的代码都会重跑。
     inputs.files(
         rootProject.fileTree(rootDir) {
             include("**/src/**/*.kt")
-            exclude("**/build/**")
+            // 与 IcuRegexCompatTest 一致，避免将本地对照构建、模拟器和缓存当成源码输入。
+            exclude("**/build/**", "tmp/**", ".git/**", ".gradle/**", ".kotlin/**")
         },
     ).withPropertyName("repoKotlinSources").withPathSensitivity(PathSensitivity.RELATIVE)
 }

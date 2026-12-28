@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -25,6 +27,7 @@ import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.util.ChapterOrdinal
 import com.radium.inkwell.data.repo.TitleMatch
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppFilterChip
 import com.radium.inkwell.ui.components.AppIconButton
@@ -36,6 +39,7 @@ import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.compactWhitespace
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.cardMargin
@@ -46,9 +50,6 @@ import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -64,18 +65,17 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  */
 @Composable
 fun ChangeSourceSheet(
-    overlay: ReaderOverlayUi,
+    overlayState: State<ReaderOverlayUi>,
     currentSourceName: String,
     bookTitle: String,
     bookAuthor: String,
-    candidates: List<SearchResult>,
     onApplySource: (SearchResult) -> Unit,
     onToggleCheckAuthor: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val searching = overlay.searchingSources
-    val changing = overlay.changingSource
+    // 玻璃面板由 PopupHost 组合。标题按钮和列表直接读同一份状态，避免搜索在入场期间完成后按钮仍然置灰。
+    val overlay by overlayState
     // 面板底取浮层色（ReaderThemeScope 里的 background，AppBottomSheet 默认就读它），卡片是卡片色 ——
     // 两者差一档，卡片才浮得起来（AppBottomSheet 经 CardLayer 给到下面的 groupedCardItem）。
     // 候选列表会滚到手势条下面：导航栏高度垫在列表末尾、也加进列表定高，不让面板在外面垫
@@ -85,11 +85,17 @@ fun ChangeSourceSheet(
         padNavigationBar = false,
         endAction = {
             // 会话内复用上次结果；书源有增删 / 站点恢复时用这个主动重搜。搜索中、换源中点了没意义，变灰
-            AppIconButton(onClick = onRefresh, enabled = !searching && !changing) {
-                Icon(MiuixIcons.Refresh, contentDescription = "重新搜索")
+            AppIconButton(
+                onClick = onRefresh,
+                modifier = Modifier.padding(end = Dimens.gapM),
+                enabled = !overlay.searchingSources && !overlay.changingSource,
+                backgroundColor = Color.Transparent,
+            ) {
+                Icon(AppIcons.Refresh, contentDescription = "重新搜索")
             }
         },
     ) {
+        val candidates = overlay.sourceCandidates.orEmpty()
         val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
         // 候选区定高（不是 heightIn(max)）：结果边搜边出，上限式的高度会让面板随结果一格一格往上长，
         // 手正要点，那一行的位置还在变。按窗口比例取、大屏封顶，和阅读设置面板同一个算法
@@ -101,11 +107,11 @@ fun ChangeSourceSheet(
                 overlay = overlay,
                 found = candidates.size,
                 // 换源中拨开关会把正在换的那一行筛掉（转圈跟着没了）：吞掉
-                onToggleCheckAuthor = { if (!changing) onToggleCheckAuthor(it) },
+                onToggleCheckAuthor = { if (!overlay.changingSource) onToggleCheckAuthor(it) },
             )
             SearchProgress(overlay)
             Box(Modifier.fillMaxWidth().height(listHeight + bottomInset)) {
-                if (candidates.isEmpty() && !searching) {
+                if (candidates.isEmpty() && !overlay.searchingSources) {
                     NoCandidates(
                         overlay = overlay,
                         onShowMismatched = { onToggleCheckAuthor(false) },
@@ -214,9 +220,10 @@ private fun StatusRow(overlay: ReaderOverlayUi, found: Int, onToggleCheckAuthor:
 @Composable
 private fun SearchProgress(overlay: ReaderOverlayUi) {
     val shown = overlay.searchingSources && overlay.sourcesTotal > 0
+    val motion = AppTheme.motionScheme
     val alpha by animateFloatAsState(
-        if (shown) 1f else 0f,
-        AppTheme.motionScheme.defaultEffectsSpec(),
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = if (shown) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "sourceSearchProgress",
     )
     val progress = if (overlay.sourcesTotal > 0) overlay.sourcesDone.toFloat() / overlay.sourcesTotal else 0f
@@ -319,7 +326,7 @@ private fun NoCandidates(
     when {
         // 作者对不上的放前面：结果其实有，只是被开关挡着 —— 「显示」一下比「重新搜索」近得多
         hidden > 0 -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "没有作者一致的来源",
             hint = "另有 $hidden 个来源找到了同名的书，但作者对不上。不少来源的作者字段是空的，或者带了前缀",
             actionLabel = "显示这 $hidden 个",
@@ -328,7 +335,7 @@ private fun NoCandidates(
         )
         // 中途关掉再开：半截且一个都没命中，别说成「都没有」
         total > 0 && done < total -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "上次没搜完",
             hint = "查了 $done / $total 个来源，还没找到这本书",
             actionLabel = "重新搜索",
@@ -336,13 +343,13 @@ private fun NoCandidates(
             modifier = modifier,
         )
         total == 0 -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "没有其他启用的来源",
             hint = "在来源管理里导入或启用来源后再来换",
             modifier = modifier,
         )
         else -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "没有找到这本书",
             hint = "其他 $total 个来源都没有找到这本书",
             actionLabel = "重新搜索",
@@ -376,7 +383,8 @@ private fun ChangeSourceCandidateRow(
         mismatchLine(candidate, bookTitle, bookAuthor, markAuthor)
     }
     // 禁用时行里写死的强调色也得跟着淡（槽位里的 LocalContentColor 由行自己淡掉，写死的颜色它管不着）
-    val accent = MiuixTheme.colorScheme.primary.let { if (enabled || applying) it else it.copy(alpha = DISABLED_ALPHA) }
+    val accentBase = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary
+    val accent = accentBase.let { if (enabled || applying) it else it.copy(alpha = DISABLED_ALPHA) }
     ContentListItem(
         onClick = onClick,
         // 换源中整张列表不可点；正在换的那一行不跟着变灰 —— 一眼看出点的是哪个（再点一下 ViewModel 那道闸会挡掉）

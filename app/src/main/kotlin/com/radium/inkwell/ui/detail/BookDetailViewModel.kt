@@ -1,34 +1,51 @@
 package com.radium.inkwell.ui.detail
 
+import android.content.ContentResolver
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.radium.inkwell.core.source.BookSourceEngine
+import com.radium.inkwell.core.util.htmlToPlainText
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
-import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.entity.DetailChapter
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.AutoSourceSwitcher
+import com.radium.inkwell.data.repo.CoverCandidate
+import com.radium.inkwell.data.repo.TitleMatch
+import com.radium.inkwell.data.repo.searchBookCovers
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.OfflineDownload
 import com.radium.inkwell.data.repo.OfflineDownloader
 import com.radium.inkwell.data.repo.OfflineRange
 import com.radium.inkwell.data.repo.LocalSeriesVolume
+import com.radium.inkwell.data.repo.TagRepository
 import com.radium.inkwell.ui.components.MessageBus
+import com.radium.inkwell.ui.tags.VisibleTagSnapshot
+import com.radium.inkwell.ui.tags.buildVisibleTagSnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,7 +54,7 @@ data class BookDetailUiState(
     val book: BookEntity? = null,
     /** 区分"还在查库"和"查完了没这本书"：前者转圈，后者给空态 */
     val loaded: Boolean = false,
-    val chapters: List<ChapterEntity> = emptyList(),
+    val chapters: List<DetailChapter> = emptyList(),
     /**
      * 章节表读到了没有。书行是单行查询、通常先回来；几千章的目录要几十到几百毫秒 ——
      * 这段时间拿 emptyList 当真，页面就先闪「共 0 章 / 目录还没加载」，网络书还多一个「重新获取」。
@@ -46,7 +63,48 @@ data class BookDetailUiState(
     /** 正在追更（顶栏转圈、空目录时的「正在获取目录…」） */
     val refreshing: Boolean = false,
     val missingLocalFile: Boolean = false,
+    /** 在 Default 线程预解析的纯文本简介，避免主线程首帧同步调 Jsoup 掉帧。 */
+    val plainIntro: String = "",
+    /** 在 Default 线程预统计的已缓存章数与正序当前章下标，避免主线程 O(N) 扫描数千章目录。 */
+    val cachedCount: Int = 0,
+    val currentChapterPos: Int = -1,
 )
+
+/** 只在简介变化时清洗 HTML。随书行一起发布，避免章节缓存进度反复解析或新书配上旧简介。 */
+internal fun Flow<BookEntity?>.withPlainIntro(
+    parse: (String) -> String = String::htmlToPlainText,
+): Flow<Pair<BookEntity?, String>> = flow {
+    var source: String? = null
+    var plain = ""
+    collect { book ->
+        val intro = book?.intro
+        if (intro != source) {
+            plain = intro?.let(parse).orEmpty()
+            source = intro
+        }
+        emit(book to plain)
+    }
+}
+
+internal sealed interface CoverSelection {
+    data class Source(val candidate: CoverCandidate) : CoverSelection
+    data class Local(val uri: Uri, val displayName: String = "本地图片") : CoverSelection
+}
+
+internal data class CoverEditorState(
+    val query: String,
+    val results: List<CoverCandidate> = emptyList(),
+    val selected: CoverSelection? = null,
+    val searching: Boolean = false,
+    val searched: Boolean = false,
+    val sourcesDone: Int = 0,
+    val sourceCount: Int = 0,
+    val saving: Boolean = false,
+    val saved: Boolean = false,
+    val error: String? = null,
+) {
+    val busy: Boolean get() = saving || saved
+}
 
 /**
  * 书籍详情。
@@ -62,6 +120,8 @@ class BookDetailViewModel(
     private val sourceRepo: BookSourceRepository,
     private val chapterDao: ChapterDao,
     private val downloader: OfflineDownloader,
+    private val engine: BookSourceEngine,
+    private val tagRepo: TagRepository,
     private val appPrefs: AppPrefs,
 ) : ViewModel() {
 
@@ -83,19 +143,30 @@ class BookDetailViewModel(
      */
     val state: StateFlow<BookDetailUiState> = combine(
         // 追更会改 totalChapters / coverPath / intro —— 订阅书行，刷新后 UI 自动跟上
-        bookRepo.observeBook(bookId),
-        chapterDao.observeByBook(bookId).map<List<ChapterEntity>, List<ChapterEntity>?> { it }.onStart { emit(null) },
+        bookRepo.observeBook(bookId).withPlainIntro(),
+        chapterDao.observeDetailChapters(bookId).map<List<DetailChapter>, List<DetailChapter>?> { it }.onStart { emit(null) },
         refreshing,
-    ) { book, chapters, refreshing ->
+    ) { (book, plainIntro), chapters, refreshing ->
+        val chapterList = chapters.orEmpty()
+        val missingLocal = if (book != null && book.type != BookType.NET && book.type != BookType.LOCAL_SERIES) {
+            bookRepo.needsLocalFile(book)
+        } else {
+            false
+        }
         BookDetailUiState(
             book = book,
             loaded = true,
-            chapters = chapters.orEmpty(),
+            chapters = chapterList,
             chaptersLoaded = chapters != null,
             refreshing = refreshing,
-            missingLocalFile = book?.let { bookRepo.needsLocalFile(it) } ?: false,
+            missingLocalFile = missingLocal,
+            plainIntro = plainIntro,
+            cachedCount = if (chapters != null) chapterList.count { it.isCached } else 0,
+            currentChapterPos = if (book != null && book.readAt > 0 && chapters != null) {
+                chapterList.indexOfFirst { it.index == book.readChapterIndex }
+            } else -1,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
 
     val messages = MessageBus()
     val searchPriority = appPrefs.searchPriorities.map { bookId in it.bookIds }
@@ -106,6 +177,201 @@ class BookDetailViewModel(
                 withContext(NonCancellable) { appPrefs.setBookSearchPriority(bookId, on) }
             } catch (_: java.io.IOException) {
                 messages.emit("保存搜索优先级失败，请重试")
+            }
+        }
+    }
+
+    val tagSnapshot: StateFlow<VisibleTagSnapshot> = combine(
+        bookRepo.books,
+        tagRepo.groups,
+        tagRepo.tags,
+        tagRepo.bookTags,
+    ) { books, groups, tags, bookTags ->
+        val currentBook = books.firstOrNull { it.id == bookId }
+        // Viewing a public book never reveals hidden-only tags; viewing a hidden book reveals its own tags.
+        buildVisibleTagSnapshot(
+            allBooks = books,
+            groups = groups,
+            tags = tags,
+            bookTags = bookTags,
+            showHidden = currentBook?.hidden == true,
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VisibleTagSnapshot.EMPTY)
+
+    fun editTags(changes: Map<String, Boolean>) {
+        if (changes.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                tagRepo.editBookTags(listOf(bookId), changes)
+                messages.emit("已更新标签")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "更新标签失败")
+            }
+        }
+    }
+
+    fun quickAddTag(name: String, groupId: String, onCreated: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                val created = tagRepo.createTagAndAssign(name, groupId, listOf(bookId))
+                onCreated(created.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "添加标签失败")
+            }
+        }
+    }
+
+    private val _coverEditor = MutableStateFlow<CoverEditorState?>(null)
+    internal val coverEditor = _coverEditor.asStateFlow()
+    private var coverSearch: Job? = null
+    private var coverSearchGeneration = 0
+
+    fun renameBook(name: String?) {
+        viewModelScope.launch {
+            try {
+                bookRepo.renameBook(bookId, name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存书名")
+            }
+        }
+    }
+
+    fun updateBookInfo(customTitle: String?, customAuthor: String?) {
+        viewModelScope.launch {
+            try {
+                bookRepo.updateBookInfo(bookId, customTitle, customAuthor)
+                messages.emit("已保存书籍信息")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存书籍信息")
+            }
+        }
+    }
+
+    fun setRating(rating: Int) {
+        viewModelScope.launch {
+            try {
+                bookRepo.setRating(bookId, rating)
+                messages.emit(
+                    if (rating > 0) "已评 ${com.radium.inkwell.data.db.entity.formatBookRating(rating)} 分"
+                    else "已清除评分",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存评分")
+            }
+        }
+    }
+
+    fun openCoverEditor() {
+        val book = state.value.book?.takeUnless { it.deleted } ?: return
+        if (_coverEditor.value == null) _coverEditor.value = CoverEditorState(query = book.title)
+    }
+
+    fun closeCoverEditor() {
+        val editor = _coverEditor.value ?: return
+        if (editor.saving) return
+        stopCoverSearch()
+        _coverEditor.value = null
+        if (editor.saved) messages.emit("封面已保存")
+    }
+
+    fun setCoverQuery(query: String) = _coverEditor.update { editor ->
+        if (editor == null || editor.searching || editor.busy) editor
+        else CoverEditorState(query, selected = editor.selected as? CoverSelection.Local)
+    }
+
+    fun searchCovers() {
+        val book = state.value.book ?: return
+        val editor = _coverEditor.value ?: return
+        val keyword = editor.query.trim()
+        if (keyword.isEmpty() || editor.searching || editor.busy) return
+        val author = book.author.takeIf { TitleMatch.normalize(book.title) == TitleMatch.normalize(keyword) }.orEmpty()
+        val generation = ++coverSearchGeneration
+        _coverEditor.value = CoverEditorState(
+            query = keyword,
+            selected = editor.selected as? CoverSelection.Local,
+            searching = true,
+            searched = true,
+        )
+        coverSearch = viewModelScope.launch {
+            try {
+                val sources = AutoSourceSwitcher.rank(sourceRepo.getEnabledForSwitch(), book.sourceId)
+                _coverEditor.update { it?.copy(sourceCount = sources.size) }
+                searchBookCovers(engine, sources, keyword, author) { candidates ->
+                    _coverEditor.update { current ->
+                        current?.copy(
+                            results = if (candidates.isEmpty()) current.results else (current.results + candidates).distinctBy { it.url },
+                            sourcesDone = current.sourcesDone + 1,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _coverEditor.update { it?.copy(error = "暂时无法搜索封面，请重试") }
+            } finally {
+                if (generation == coverSearchGeneration) _coverEditor.update { it?.copy(searching = false) }
+            }
+        }
+    }
+
+    fun stopCoverSearch() {
+        coverSearchGeneration++
+        coverSearch?.cancel()
+        coverSearch = null
+        _coverEditor.update { it?.copy(searching = false) }
+    }
+
+    internal fun selectCover(candidate: CoverCandidate) = _coverEditor.update {
+        if (it == null || it.busy) it else it.copy(selected = CoverSelection.Source(candidate), error = null)
+    }
+
+    internal fun selectLocalCover(uri: Uri) {
+        val editor = _coverEditor.value ?: return
+        if (editor.busy) return
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            _coverEditor.value = editor.copy(error = "无法读取这张图片，请选择其他图片")
+            return
+        }
+        val selected = CoverSelection.Local(uri)
+        _coverEditor.value = editor.copy(selected = selected, error = null)
+        viewModelScope.launch {
+            val displayName = bookRepo.localCoverDisplayName(uri) ?: return@launch
+            _coverEditor.update { current ->
+                if (current == null || current.selected !== selected) current
+                else current.copy(selected = selected.copy(displayName = displayName))
+            }
+        }
+    }
+
+    fun saveCover() {
+        val editor = _coverEditor.value ?: return
+        val selected = editor.selected ?: return
+        if (editor.busy) return
+        stopCoverSearch()
+        _coverEditor.update { it?.copy(saving = true, error = null) }
+        viewModelScope.launch {
+            try {
+                when (selected) {
+                    is CoverSelection.Source -> bookRepo.saveSourceCover(bookId, selected.candidate.url)
+                    is CoverSelection.Local -> bookRepo.saveLocalCover(bookId, selected.uri)
+                }
+                _coverEditor.update { it?.copy(saving = false, saved = true) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _coverEditor.update { it?.copy(saving = false, error = "无法保存这张封面，请重试或选择其他封面") }
             }
         }
     }
@@ -190,16 +456,18 @@ class BookDetailViewModel(
     val openReader: SharedFlow<Unit> = _openReader
 
     init {
-        viewModelScope.launch { downloader.restore(bookId) }
+        // 略微让开 350ms 进场滑入窗口再恢复离线任务状态，避免冷进场时与书架退场抢占主线程/IO。
+        viewModelScope.launch {
+            delay(380L)
+            downloader.restore(bookId)
+        }
         // WebDAV 只同步书行、不同步章节表。同步下来的网络书进详情时目录是空的 ——
         // 以前要等进阅读器才补抓，详情页自己却装聋作哑（菜单还写着「目录」）。
         // 进页发现章节表为空就自动追更一次；失败不弹提示打扰，留给空态里的「重新获取」。
         viewModelScope.launch {
-            val book = bookRepo.observeBook(bookId).filterNotNull().first()
-            if (book.type != BookType.NET) return@launch
-            // 直接查库，避开 Flow 首帧还是 emptyList 时误触发
-            if (chapterDao.getByBook(bookId).isNotEmpty()) return@launch
-            refresh(quiet = true)
+            // 复用页面的首次查询，等真实目录到达后再判断是否需要补抓。
+            val initial = state.first { it.book != null && (it.book.type != BookType.NET || it.chaptersLoaded) }
+            if (initial.book?.type == BookType.NET && initial.chapters.isEmpty()) refresh(quiet = true)
         }
     }
 
@@ -252,8 +520,9 @@ class BookDetailViewModel(
      */
     fun openChapter(chapterIndex: Int) {
         if (state.value.missingLocalFile) return
+        val readAt = ProgressWriteOrder.next(bookId)
         viewModelScope.launch(NonCancellable) {
-            bookRepo.saveProgress(bookId, chapterIndex, 0)
+            bookRepo.saveProgress(bookId, chapterIndex, 0, readAt)
             _openReader.emit(Unit)
         }
     }

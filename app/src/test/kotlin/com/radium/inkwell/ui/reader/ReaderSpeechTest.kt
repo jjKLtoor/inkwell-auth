@@ -2,6 +2,8 @@ package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.data.db.entity.ChapterEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -10,6 +12,67 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderSpeechTest {
+    @Test
+    fun `after the old last chapter, speech can continue into the updated toc`() {
+        val first = ChapterEntity("book", 0, "第一章", url = "chapter/1")
+        val last = ChapterEntity("book", 1, "第二章", url = "chapter/2", variable = "original")
+        val third = ChapterEntity("book", 3, "第三章", url = "chapter/3")
+        val speech = SpeechChapter(last.index, last.title, emptyList(), sourceChapter = last)
+
+        assertNull(speech.nextIndexIn(listOf(first, last)))
+        assertEquals(2, speech.nextIndexIn(listOf(first, last, third.copy(index = 2))))
+        val duplicate = last.copy(variable = "inserted")
+        assertEquals(3, speech.nextIndexIn(listOf(first, duplicate, last.copy(index = 2), third)))
+    }
+
+    @Test
+    fun `speech finds the closest repeated chapter when the source changes its titles`() {
+        val original = ChapterEntity("book", 2, "第二章", url = "chapter/repeated")
+        val speech = SpeechChapter(original.index, original.title, emptyList(), sourceChapter = original)
+        val distant = original.copy(index = 0, title = "重复章节")
+        val closest = original.copy(index = 3, title = "第二章（修订）")
+
+        assertEquals(3, speech.indexIn(listOf(distant, closest)))
+        assertEquals(0, speech.copy(index = 1).indexIn(listOf(distant, closest)))
+        assertNull(speech.indexIn(listOf(distant.copy(url = "chapter/new"))))
+    }
+
+    @Test
+    fun `media time counts preceding spoken paragraphs and responds to playback rate`() {
+        val chapter = SpeechChapter(0, "标题", listOf(
+            SpeechParagraph(2, 1, "第一段"),
+            SpeechParagraph(20, 4, "第二段朗读"),
+        ))
+
+        assertEquals(0L, chapter.estimatedTimeMs(0, 0, 1f))
+        assertEquals(600L, chapter.estimatedTimeMs(1, 0, 1f))
+        assertEquals(800L, chapter.estimatedTimeMs(1, 1, 1f))
+        assertEquals(1_600L, chapter.estimatedDurationMs(1f))
+        assertEquals(800L, chapter.estimatedDurationMs(2f))
+        assertEquals(266L, chapter.estimatedDurationMs(6f))
+        assertEquals(1_600L, chapter.estimatedTimeMs(1, 999, 1f))
+    }
+
+    @Test
+    fun `reopening the reader attaches to the current speech position`() {
+        val speech = ReaderSpeech("book")
+        val previous = mutableListOf<Pair<Int, Int>>()
+        val reopened = mutableListOf<Pair<Int, Int>>()
+        val listener = ReaderSpeechListener({ chapter, offset -> previous.add(chapter to offset) }, {})
+        val nextListener = ReaderSpeechListener({ chapter, offset -> reopened.add(chapter to offset) }, {})
+
+        speech.attach(listener)
+        speech.recordPosition(1, 12)
+        speech.detach(listener)
+        speech.recordPosition(2, 25)
+        speech.attach(nextListener)
+        speech.detach(listener)
+        speech.recordPosition(2, 42)
+
+        assertEquals(listOf(1 to 12), previous)
+        assertEquals(listOf(2 to 25, 2 to 42), reopened)
+    }
+
     @Test
     fun `speech anchors use the same offsets and element indices as pagination`() {
         val chapter = speechChapter(
@@ -49,6 +112,29 @@ class ReaderSpeechTest {
     }
 
     @Test
+    fun `speech restores spaces between inline images without changing chapter offsets`() {
+        val image = ContentElement.Image("formula.png")
+        val chapter = speechChapter(0, "题", ChapterContent(listOf(
+            ContentElement.Paragraph("aboat😀sails", listOf(
+                InlineImage(1, image, spaceBefore = true),
+                InlineImage(1, image, spaceAfter = true),
+                InlineImage(7, image, spaceAfter = true),
+            )),
+            ContentElement.Paragraph("next"),
+        )))
+        val paragraph = chapter.paragraphs.first()
+
+        assertEquals("a boat😀 sails", paragraph.spokenText)
+        assertEquals(1, paragraph.toOriginalOffset(1))
+        assertEquals(1, paragraph.toOriginalOffset(2))
+        assertEquals("sails", paragraph.spokenText.substring(paragraph.toSpokenOffset(7)))
+        for (offset in 0..paragraph.text.length) {
+            assertEquals(offset, paragraph.toOriginalOffset(paragraph.toSpokenOffset(offset)))
+        }
+        assertEquals(1 + paragraph.text.length, chapter.paragraphs[1].offset)
+    }
+
+    @Test
     fun `image-only chapters have no playable anchor`() {
         val chapter = speechChapter(0, "图", ChapterContent(listOf(ContentElement.Image("cover"))))
 
@@ -75,6 +161,26 @@ class ReaderSpeechTest {
     }
 
     @Test
+    fun `system default voice fills a missing current voice`() {
+        val systemDefault = SpeechVoice("system-default", false, "zh-CN")
+
+        assertEquals(systemDefault, chooseInitialSpeechVoice(current = null, systemDefault = systemDefault))
+    }
+
+    @Test
+    fun `current voice remains preferred over system default`() {
+        val current = SpeechVoice("current", false, "zh-CN")
+        val systemDefault = SpeechVoice("system-default", false, "zh-CN")
+
+        assertEquals(current, chooseInitialSpeechVoice(current, systemDefault))
+    }
+
+    @Test
+    fun `missing current and system default voices stay unavailable`() {
+        assertNull(chooseInitialSpeechVoice(current = null, systemDefault = null))
+    }
+
+    @Test
     fun `the current offline voice wins over other advertised offline voices`() {
         val requested = mutableListOf<String>()
         val choice = chooseOfflineSpeechVoice(
@@ -88,7 +194,9 @@ class ReaderSpeechTest {
     @Test
     fun `a saved or default network voice is never automatically restored`() {
         val voices = listOf(SpeechVoice("online", true))
-        assertNull(chooseOfflineSpeechVoice(voices, preferred = "online", current = "online") {
+        val systemDefault = chooseInitialSpeechVoice(current = null, systemDefault = voices.single())
+        assertEquals(voices.single(), systemDefault)
+        assertNull(chooseOfflineSpeechVoice(voices, preferred = systemDefault?.name, current = systemDefault?.name) {
             error("Network voice requires a new choice")
         })
     }
@@ -145,7 +253,7 @@ class ReaderSpeechTest {
     @Test
     fun `a failed engine switch leaves the checkpoint and newer reader seeks intact`() {
         val chapter = SpeechChapter(2, "第三章", listOf(SpeechParagraph(120, 1, "前页后页")))
-        val reader = ReaderSpeech({ "书" }, { false }, { 4 }, { chapter }, { _, _ -> }, {})
+        val reader = ReaderSpeech("book")
         val playing = SpeechState(status = SpeechStatus.PLAYING, chapter = chapter)
         reader.setTarget(chapter.index, 120)
         reader.update(playing)
@@ -157,5 +265,40 @@ class ReaderSpeechTest {
         reader.checkpoint(null)
         assertEquals(3, reader.targetChapter)
         assertEquals(31, reader.targetOffset)
+    }
+
+    @Test
+    fun `speech splits long paragraphs by sentence punctuation and absorbs closing quotes`() {
+        val text = "临近傍晚，潮水退去。他喊道：“快走！”然后转身离开。版本号 v0.6.7 已发布。"
+        val chunks = buildList {
+            var pos = 0
+            while (pos < text.length) {
+                val end = speechSentenceEnd(text, pos, maxChars = 60)
+                add(text.substring(pos, end))
+                pos = end
+            }
+        }
+        assertEquals(
+            listOf(
+                "临近傍晚，潮水退去。",
+                "他喊道：“快走！”",
+                "然后转身离开。",
+                "版本号 v0.6.7 已发布。",
+            ),
+            chunks,
+        )
+    }
+
+    @Test
+    fun `speech falls back to clause punctuation or surrogate-safe cap when no period exists`() {
+        val noPeriod = "第一句没有句号，第二句也没有句号，第三句还是没有句号，第四句继续往后写"
+        val firstEnd = speechSentenceEnd(noPeriod, 0, maxChars = 20)
+        assertEquals("第一句没有句号，第二句也没有句号，", noPeriod.substring(0, firstEnd))
+
+        val emojiRun = "测".repeat(9) + "😀" + "试".repeat(5)
+        val cappedEnd = speechSentenceEnd(emojiRun, 0, maxChars = 10)
+        assertEquals(9, cappedEnd)
+        assertFalse(hasSpeakableContent("……——***  "))
+        assertTrue(hasSpeakableContent("嗯。"))
     }
 }

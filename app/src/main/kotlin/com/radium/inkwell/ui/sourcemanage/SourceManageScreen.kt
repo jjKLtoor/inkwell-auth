@@ -1,5 +1,10 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,38 +13,48 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.radium.inkwell.R
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.BookSourceRepository.SearchKind
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -48,6 +63,7 @@ import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSlider
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
@@ -66,29 +82,25 @@ import com.radium.inkwell.ui.components.GroupFilterChip
 import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.PickerOption
+import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.verticalPlus
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.util.isTrustedSourceImport
+import com.radium.inkwell.util.parseSourceImportUrl
+import com.radium.inkwell.util.sourceUrlFromDeepLink
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Blocklist
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Import
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Sort
-import top.yukonga.miuix.kmp.icon.extended.Tasks
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -98,11 +110,16 @@ fun SourceManageScreen(
     /** 新建书源（按网址识别），见 SourceWizardScreen */
     onCreate: () -> Unit,
     viewModel: SourceManageViewModel,
+    sharedSource: Uri? = null,
+    onSharedSourceHandled: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    // 校验已启动。拒绝权限只影响通知栏展示，仍可回到此页停止。
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
     val visible by viewModel.visibleSources.collectAsStateWithLifecycle()
-    val searchless by viewModel.searchless.collectAsStateWithLifecycle()
+    val ruleInfo by viewModel.ruleInfo.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
     val checkProgress by viewModel.checkProgress.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -119,7 +136,6 @@ fun SourceManageScreen(
     var showCheckOptions by remember { mutableStateOf(false) }
     var showSortPicker by remember { mutableStateOf(false) }
     var showGroupAssign by remember { mutableStateOf(false) }
-    var groupInput by remember { mutableStateOf("") }
 
     // 导出：写到缓存目录后交给系统分享（存网盘、发给别人都行）
     CollectExportShares(viewModel.exportFile, chooserTitle = "导出来源")
@@ -128,13 +144,42 @@ fun SourceManageScreen(
     BackHandler(selectionMode) { viewModel.clearSelection() }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var confirmDeleteInvalid by remember { mutableStateOf(false) }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
-    var showUrlImport by remember { mutableStateOf(false) }
+    var showUrlImport by rememberSaveable { mutableStateOf(false) }
     var showImportMenu by remember { mutableStateOf(false) }
-    var importUrl by remember { mutableStateOf("") }
+    var importUrl by rememberSaveable { mutableStateOf("") }
+    var scannedSourceUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val sourceShareOrigin = stringResource(R.string.source_share_origin)
+    LaunchedEffect(scannedSourceUrl, sharedSource, importing, importPreview, showUrlImport, sourceShareOrigin) {
+        val source = scannedSourceUrl?.let(Uri::parse) ?: sharedSource ?: return@LaunchedEffect
+        if (viewModel.importing.value || viewModel.importPreview.value != null || showUrlImport) return@LaunchedEffect
+        if (source.scheme == "content") {
+            viewModel.importFromFile(source)
+        } else {
+            val url = source.toString()
+            if (isTrustedSourceImport(url, sourceShareOrigin)) {
+                viewModel.importFromUrl(url)
+            } else {
+                importUrl = url
+                showUrlImport = true
+            }
+        }
+        if (scannedSourceUrl != null) scannedSourceUrl = null else onSharedSourceHandled()
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val content = result.contents?.trim() ?: return@rememberLauncherForActivityResult
+        val url = if (content.startsWith("inkwell://")) {
+            sourceUrlFromDeepLink(Uri.parse(content))
+        } else {
+            parseSourceImportUrl(content)?.toString()
+        }
+        if (url == null) viewModel.messages.emit("这个二维码没有有效的来源链接")
+        else scannedSourceUrl = url
+    }
 
     val fileImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -164,6 +209,7 @@ fun SourceManageScreen(
         }
     }
     AppScaffold(
+        avoidIme = true,
         // 两条都用窄栏（AppToolbar），不换 AppTopBar 的大标题折叠栏：这页有多选态，
         // 上下文操作栏与常规栏来回切，两者高度不同就会让进出多选像跳了一下
         containerColor = pageColor,
@@ -182,12 +228,12 @@ fun SourceManageScreen(
                 actions = {
                     if (sources.isNotEmpty() && checkProgress == null) {
                         AppIconButton(onClick = { showCheckOptions = true }) {
-                            Icon(MiuixIcons.Tasks, contentDescription = "校验来源")
+                            Icon(AppIcons.Tasks, contentDescription = "校验来源")
                         }
                     }
                     Box {
                         AppIconButton(onClick = { showSortPicker = true }) {
-                            Icon(MiuixIcons.Sort, contentDescription = "排序")
+                            Icon(AppIcons.Sort, contentDescription = "排序")
                         }
                         AppDropdownMenu(
                             expanded = showSortPicker,
@@ -206,7 +252,7 @@ fun SourceManageScreen(
                     }
                     Box {
                         AppIconButton(onClick = { showImportMenu = true }) {
-                            Icon(MiuixIcons.Add, contentDescription = "添加来源")
+                            Icon(AppIcons.Add, contentDescription = "添加来源")
                         }
                         AppDropdownMenu(
                             expanded = showImportMenu,
@@ -222,7 +268,16 @@ fun SourceManageScreen(
                                     showImportMenu = false
                                     showUrlImport = true
                                 }),
-                                // 和两种导入分开说清：导入要的是现成的书源文件，这个只要一本书的网址
+                                AppMenuItem("扫码导入", onClick = {
+                                    showImportMenu = false
+                                    scanLauncher.launch(ScanOptions().apply {
+                                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                        setPrompt("将来源二维码放入框内")
+                                        setBeepEnabled(false)
+                                        setOrientationLocked(false)
+                                    })
+                                }, enabled = !importing),
+                                // 导入需要现成的来源文件，新建只需一本书的网址
                                 AppMenuItem("按书的网址新建", onClick = {
                                     showImportMenu = false
                                     onCreate()
@@ -243,23 +298,20 @@ fun SourceManageScreen(
             BatchActionBar(
                 visible = selectionMode,
                 actions = listOf(
-                    BatchAction(MiuixIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
-                    BatchAction(MiuixIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
+                    BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
+                    BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
                     BatchAction(
-                        MiuixIcons.Tasks,
+                        AppIcons.Tasks,
                         "校验",
                         onClick = { showCheckOptions = true },
                         enabled = checkProgress == null,
                     ),
-                    BatchAction(MiuixIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
+                    BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 more = listOf(
                     AppMenuItem("置顶", onClick = viewModel::moveToTop),
                     AppMenuItem("置底", onClick = viewModel::moveToBottom),
-                    AppMenuItem("设置分组", onClick = {
-                        groupInput = ""
-                        showGroupAssign = true
-                    }),
+                    AppMenuItem("设置分组", onClick = { showGroupAssign = true }),
                     AppMenuItem("导出选中", onClick = viewModel::exportSelected),
                 ),
                 onHeightChange = { batchBarHeight = it },
@@ -273,7 +325,7 @@ fun SourceManageScreen(
             LoadingState(Modifier.padding(padding), label = "正在导入来源…")
         } else if (sources.isEmpty()) {
             EmptyState(
-                icon = MiuixIcons.Import,
+                icon = AppIcons.Import,
                 title = "还没有来源",
                 hint = "支持导入 Inkwell 与 Legado（阅读）格式的来源；" +
                     "没有现成来源的网站，可以点右上角「＋」按书的网址新建",
@@ -285,47 +337,48 @@ fun SourceManageScreen(
                 },
                 modifier = Modifier.padding(padding),
             )
+        } else if (filter.needsRuleInfo && ruleInfo == null) {
+            LoadingState(Modifier.padding(padding), label = "正在读取来源规则…")
         } else {
             // 搜不到 / 筛完是空的：从前就是一个空的列表，一片空白，也没有退出这个筛选的出口
             // （「失效」筛选下把失效源删完就是这样）。只在真的筛了的时候说 —— 没筛却是空的只可能是还没算完
             val narrowed = query.isNotBlank() || filter != SourceFilter.ALL || groupFilter != null
             if (visible.isEmpty() && narrowed) {
                 EmptyState(
-                    icon = MiuixIcons.Search,
+                    icon = AppIcons.Search,
                     title = "没有符合条件的来源",
                     hint = "换个关键词，或放宽筛选条件",
                     actionLabel = "清除筛选",
                     onAction = viewModel::clearFilters,
-                    modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                    modifier = Modifier.padding(padding),
                 )
             } else LazyColumn(
                 // 只让开两侧：顶栏（连同压在下面的搜索、筛选）的高度垫在列表开头，列表滚到毛玻璃下面；
-                // 导航栏高度垫在末尾，滚到手势条下面（见 AppScaffold）。
-                // 顶栏里有搜索框：edge-to-edge 下键盘弹起会盖住列表下半截，最后几条滚不出来 ——
-                // padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
+                // 导航栏高度垫在末尾，键盘弹出时由 AppScaffold 调整。
                 Modifier
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
-                    .consumeWindowInsets(padding)
-                    .imePadding()
                     .pageScroll(),
-                contentPadding = PaddingValues(
-                    top = padding.calculateTopPadding() + Dimens.gapS,
+                contentPadding = padding.verticalPlus(
+                    top = Dimens.gapS,
                     // 多选时底部还压着操作条：最后几行要能滚到它上面
-                    bottom = padding.calculateBottomPadding() + if (selectionMode) batchBarHeight else 0.dp,
+                    bottom = if (selectionMode) batchBarHeight else 0.dp,
                 ),
                 overscrollEffect = null,
             ) {
                 // 一张卡装下整个列表（HyperOS 的灰底白卡），行与行之间不留缝
                 itemsIndexed(visible, key = { _, it -> it.id }) { index, source ->
                     val progress = checkProgress
+                    val info = ruleInfo?.get(source.id)?.takeIf { it.updatedAt == source.updatedAt }
                     SourceListRow(
                         source = source,
-                        tag = when (source.id) {
-                            in searchless.exploreOnly -> "仅发现"
-                            in searchless.urlOnly -> "无搜索"
+                        origin = info?.origin ?: if (ruleInfo == null) "正在读取站点…" else "站点地址不可用",
+                        tag = when (info?.searchKind) {
+                            SearchKind.EXPLORE_ONLY -> "仅发现"
+                            SearchKind.URL_ONLY -> "无搜索"
                             else -> null
                         },
+                        usesNativeRules = info?.usesNativeRules,
                         checkState = when {
                             progress == null -> RowCheck.IDLE
                             source.id in progress.running -> RowCheck.RUNNING
@@ -358,16 +411,27 @@ fun SourceManageScreen(
             onDismissRequest = { showCheckOptions = false },
             title = "校验 $target 个来源",
             confirmText = "开始校验",
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.setOptions(draft)
                 showCheckOptions = false
                 viewModel.validate(selected)
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    val prefs = context.getSharedPreferences("source_check", Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("asked_notifications", false)) {
+                        prefs.edit().putBoolean("asked_notifications", true).apply()
+                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
             },
             content = {
                 CompactTextField(
                     value = draft.keyword,
                     onValueChange = { draft = draft.copy(keyword = it) },
                     placeholder = "搜索关键词",
+                    onDone = LocalDialogConfirm.current,
                 )
                 Text(
                     "要一个几乎每个站都搜得出结果的常见词",
@@ -393,26 +457,9 @@ fun SourceManageScreen(
     }
 
     if (showGroupAssign) {
-        fun dismissGroupAssign() {
-            showGroupAssign = false
-            groupInput = ""
-        }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupAssign() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                val name = groupInput
-                dismissGroupAssign()
-                viewModel.setGroup(name)
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-            },
+        SourceGroupDialog(
+            onDismiss = { showGroupAssign = false },
+            onAssign = viewModel::setGroup,
         )
     }
 
@@ -422,6 +469,7 @@ fun SourceManageScreen(
             title = "删除来源",
             text = "确定删除选中的 ${selected.size} 个来源吗？",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmBatchDelete = false
                 viewModel.deleteSelected()
@@ -435,6 +483,7 @@ fun SourceManageScreen(
             title = "删除失效来源",
             text = "确定删除全部 $failedCount 个失效来源吗？此操作不可撤销。",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmDeleteInvalid = false
                 viewModel.deleteInvalid()
@@ -454,6 +503,7 @@ fun SourceManageScreen(
             text = "支持 Inkwell 与 Legado（阅读）格式的来源 JSON 链接",
             confirmText = "预览",
             confirmEnabled = importUrl.isNotBlank(),
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.importFromUrl(importUrl)
                 dismissUrlImport()
@@ -463,6 +513,8 @@ fun SourceManageScreen(
                     value = importUrl,
                     onValueChange = { importUrl = it },
                     placeholder = "https://…/sources.json",
+                    onDone = LocalDialogConfirm.current,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 )
             },
         )
@@ -516,7 +568,10 @@ private fun SourceImportDialog(
             onConfirm(group)
         },
         content = {
-            Text("新增 ${preview.added}　更新 ${preview.updated}　跳过 ${preview.skipped.size}")
+            Text(
+                "新增 ${preview.added}　更新 ${preview.updated}　跳过 ${preview.skipped.size}",
+                style = MiuixTheme.textStyles.body2,
+            )
             if (preview.added > 0) {
                 SpinnerSettingRow(
                     title = "新增来源分组",
@@ -530,6 +585,7 @@ private fun SourceImportDialog(
                         value = newGroup,
                         onValueChange = { newGroup = it.take(40) },
                         placeholder = "输入分组名称",
+                        onDone = LocalDialogConfirm.current,
                     )
                 }
             }
@@ -539,7 +595,13 @@ private fun SourceImportDialog(
             for ((reason, count) in reasons) {
                 Text("$count 条 · $reason", style = MiuixTheme.textStyles.footnote1)
             }
-            error?.let { Text("导入失败：$it", color = MiuixTheme.colorScheme.error) }
+            error?.let {
+                Text(
+                    "导入失败：$it",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.error,
+                )
+            }
         },
     )
 }
@@ -652,12 +714,14 @@ private enum class RowCheck {
 @Composable
 private fun SourceListRow(
     source: BookSourceListItem,
+    origin: String,
     /** 没有搜索规则的源挂在标题后的标签：「仅发现」「无搜索」；能搜索的为 null */
     tag: String?,
+    usesNativeRules: Boolean?,
     checkState: RowCheck,
     selected: Boolean,
     selectionMode: Boolean,
-    /** 搜索词：名称、网址里命中的字标强调色（同净化替换、订阅源） */
+    /** 搜索词：名称、网址里命中的字标强调色（同净化替换） */
     query: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -688,12 +752,29 @@ private fun SourceListRow(
     }
     val supporting: @Composable () -> Unit = {
         Column {
-            Text(
-                remember(source.id, query, accent) { highlightMatches(source.id, query, accent) },
-                style = ContentListDefaults.supportingStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    remember(source.id, origin, query, accent) {
+                        val showId = query.isNotBlank() && source.id.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) &&
+                            source.id.contains(query, true) && !origin.contains(query, true)
+                        highlightMatches(if (showId) source.id else origin, query, accent)
+                    },
+                    style = ContentListDefaults.supportingStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (usesNativeRules != null) {
+                    InlineTag(
+                        text = when {
+                            source.id.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) -> "原生 V1"
+                            usesNativeRules -> "本机转换"
+                            else -> SourceFilter.LEGADO.label
+                        },
+                        neutral = true,
+                    )
+                }
+            }
             // 没有搜索规则的源一步都没校验（库里只记了一句「不校验搜索」）：不写状态，标题后的标签已经说清了。
             // 从前它们和「可用」一样打蓝勾，十几个字每个这类源重复一遍
             CheckStatusLine(
@@ -775,7 +856,7 @@ private fun CheckStatusLine(source: BookSourceListItem, state: RowCheck, searchl
         horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
     ) {
         if (!ok) {
-            Icon(MiuixIcons.Close, contentDescription = null, Modifier.size(Dimens.iconSm), tint = color)
+            Icon(AppIcons.Close, contentDescription = null, Modifier.size(Dimens.iconSm), tint = color)
         }
         Text(
             if (ok) {
@@ -791,22 +872,19 @@ private fun CheckStatusLine(source: BookSourceListItem, state: RowCheck, searchl
     }
 }
 
-/**
- * 校验选项里的开关行。整行就是一个开关：toggleable(role = Switch)，行内 Switch 只做展示 ——
- * 从前是 `clickable {}` 套一个能单独拨的 Switch，读屏上一行出两个焦点，行那个还念不出开关状态。
- */
+/** 对话框已提供外边距。整行承接点击并报告开关状态，行尾开关只做展示。 */
 @Composable
 private fun CheckItemRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            // Switch 只展示时不再自带 48dp 触控区，行自己撑够
+    BasicComponent(
+        modifier = Modifier
             .heightIn(min = Dimens.touchTarget)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
+            .semantics { toggleableState = ToggleableState(checked) },
+        insideMargin = PaddingValues(0.dp),
+        endActions = { Switch(checked = checked, onCheckedChange = null) },
+        onClick = { onChange(!checked) },
+        role = Role.Switch,
     ) {
-        Text(label, Modifier.weight(1f), style = MiuixTheme.textStyles.body2)
-        Switch(checked = checked, onCheckedChange = null)
+        Text(label, style = MiuixTheme.textStyles.body2)
     }
 }
 

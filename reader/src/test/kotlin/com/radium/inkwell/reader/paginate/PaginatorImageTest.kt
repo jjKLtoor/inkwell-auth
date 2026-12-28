@@ -2,6 +2,12 @@ package com.radium.inkwell.reader.paginate
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.reader.measure.InlineImagePlacement
+import com.radium.inkwell.reader.measure.InlineImageSpan
+import com.radium.inkwell.reader.measure.MeasuredParagraph
+import com.radium.inkwell.reader.measure.ResolvedTextStyle
+import com.radium.inkwell.reader.measure.TextMeasureFacade
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.imageAt
 import com.radium.inkwell.reader.render.loneImageShift
@@ -157,7 +163,69 @@ class PaginatorImageTest {
         assertEquals(IMAGE_FAILED_LABEL, assertNotNull(result.measured[image.elementIndex]).text)
     }
 
+    @Test
+    fun `在线行内图片留出字宽并按图片独立重试`() {
+        val fake = FakeTextMeasureFacade()
+        val paginator = Paginator(object : TextMeasureFacade by fake {
+            override fun measureParagraph(
+                text: String, style: ResolvedTextStyle, widthPx: Int, inlineImages: List<InlineImageSpan>,
+            ): MeasuredParagraph {
+                val measured = fake.measureParagraph(text, style, widthPx)
+                return object : MeasuredParagraph by measured {
+                    override val inlineImages = inlineImages.map { span ->
+                        InlineImagePlacement(span, line = 0, left = span.offset * style.fontSizePx, top = 0f)
+                    }
+                }
+            }
+        })
+        val second = ContentElement.Image("https://ex.com/b.jpg")
+        val content = ChapterContent(listOf(ContentElement.Paragraph("甲乙丙", inlineImages = listOf(
+            InlineImage(1, pic, spaceBefore = true), InlineImage(2, second),
+        ))))
+        val layout = spec()
+        val result = paginator.paginate(0, "", content, layout, images = { ImageInfo.Reserved(false) })
+        val page = result.chapter.pages.single()
+        val boxes = page.items.filterIsInstance<PageItem.ImageBox>()
+        assertEquals(listOf(pic.resourceId, second.resourceId), boxes.map { it.resourceId })
+        assertTrue(boxes.all { it.width == 20f && it.height == 20f && it.bitmapKey < 0 })
+        assertEquals(3, page.endCharOffset)
+        assertEquals(3, result.chapter.totalChars)
+
+        val failed = RenderablePage(page, result.measured, failedImages = setOf(boxes.first().bitmapKey))
+        assertTrue(assertNotNull(failed.imageAt(25f, 5f, layout)).failed)
+        assertFalse(assertNotNull(failed.imageAt(45f, 5f, layout)).failed)
+
+        val hidden = paginator.paginate(0, "", content, spec(showImages = false), images = { error("图片已隐藏") })
+        assertTrue(hidden.chapter.pages.single().items.none { it is PageItem.ImageBox })
+        assertEquals(result.chapter.totalChars, hidden.chapter.totalChars)
+    }
+
     // ---- 翻页模式的「整页一张图」居中，与命中测试 ----
+
+    @Test
+    fun `whole-page artwork fits on the first page and keeps chapter offsets`() {
+        val title = "内容介绍"
+        val content = ChapterContent(listOf(pic.copy(isPageArtwork = true)), anchors = mapOf("intro" to 0))
+        val result = paginator.paginate(0, title, content, spec(), images = { ImageInfo.Sized(300, 1000) })
+        val page = result.chapter.pages.single()
+        val artwork = page.items.single() as PageItem.ImageBox
+        assertEquals(120f, artwork.width)
+        assertEquals(400f, artwork.height)
+        assertEquals(0, page.startCharOffset)
+        assertEquals(title.length, page.endCharOffset)
+        assertEquals(title.length, result.chapter.anchorOffsets["intro"])
+        assertEquals(title, result.chapter.title)
+    }
+
+    @Test
+    fun `whole-page artwork leaves the chapter title visible when images are disabled`() {
+        val title = "内容介绍"
+        val content = ChapterContent(listOf(pic.copy(isPageArtwork = true)))
+        val result = paginator.paginate(0, title, content, spec(showImages = false), images = { error("图片已隐藏") })
+        val page = result.chapter.pages.single()
+        assertTrue((page.items.single() as PageItem.TextSlice).isTitle)
+        assertEquals(title.length, page.endCharOffset)
+    }
 
     @Test
     fun `页上只有一张图时上下居中，命中测试跟着画的位置走`() {

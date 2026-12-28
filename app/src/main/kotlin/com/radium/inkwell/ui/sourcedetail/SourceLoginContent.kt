@@ -11,10 +11,8 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -29,14 +27,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.core.source.SourceLoginForm
 import com.radium.inkwell.data.source.GuardedWebViewClient
 import com.radium.inkwell.data.source.WEB_RENDERER_ERROR
 import com.radium.inkwell.core.source.sourceOrigin
 import com.radium.inkwell.data.source.sourceLoginHttpUrl
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.AppSnackbarHostState
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppFormField
 import com.radium.inkwell.ui.components.AppIconButton
@@ -54,11 +55,7 @@ import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import org.json.JSONTokener
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.More
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -113,7 +110,7 @@ internal fun SourceLoginFields(
 @Composable
 internal fun SourceLoginBrowser(
     page: SourceLoginBrowserPage,
-    snackbar: SnackbarHostState,
+    snackbar: AppSnackbarHostState,
     onBack: () -> Unit,
     onDone: (url: String, html: String, userAgent: String, status: Int) -> Unit,
 ) {
@@ -137,6 +134,7 @@ internal fun SourceLoginBrowser(
         if (view != null && view.canGoBack()) view.goBack() else onBack()
     }
     AppScaffold(
+        avoidIme = true,
         blurBars = false,
         topBar = {
             AppToolbar(
@@ -162,11 +160,11 @@ internal fun SourceLoginBrowser(
                             }
                         }
                     }) {
-                        Icon(MiuixIcons.Basic.Check, contentDescription = "完成")
+                        Icon(AppIcons.Ok, contentDescription = "完成")
                     }
                     Box {
                         AppIconButton(onClick = { menuOpen = true }) {
-                            Icon(MiuixIcons.More, contentDescription = "网页选项")
+                            Icon(AppIcons.More, contentDescription = "网页选项")
                         }
                         AppDropdownMenu(
                             expanded = menuOpen,
@@ -196,14 +194,16 @@ internal fun SourceLoginBrowser(
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
             // 从登录入口重开，站点才能按新 UA 选路由。Profile 继续使用这个来源自己的会话。
             if (!rendererGone) key(page, desktopMode) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
                         WebView(context).apply {
-                            WebViewCompat.setProfile(this, page.profile)
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                                WebViewCompat.setProfile(this, page.profile)
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false

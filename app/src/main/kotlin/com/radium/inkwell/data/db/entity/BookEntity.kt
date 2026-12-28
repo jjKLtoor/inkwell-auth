@@ -56,7 +56,7 @@ data class BookEntity(
     val updatedAt: Long,
     /** 书源脚本在详情阶段存下的变量（JSON）；见 ChapterEntity.variable */
     val variable: String = "",
-    /** 书架分组；空 = 未分组 */
+    /** 书架分组，读写使用 [ShelfGroups]，空串表示未分组 */
     val groupName: String = "",
     /**
      * 从书架隐藏。**不是删除** —— 书、进度、缓存都还在，只是列表里不显示。
@@ -90,7 +90,35 @@ data class BookEntity(
     val inShelf: Boolean = true,
     /** 用户主动移出书架，保留文件、目录与进度；与从未加入的试读区分，参与同步。 */
     val removedFromShelf: Boolean = false,
-)
+    /** 同步进度仍待本地定位。空串表示同步记录未附带章节 URL。 */
+    val nativeChapterUrl: String? = null,
+    val nativeTextHash: String? = null,
+    /** 用户选择并保存的本机封面。和从原文件或来源自动获取的封面分开。 */
+    val customCoverPath: String? = null,
+    /** 本机显示书名。导入匹配、净化规则及换源仍使用 title。 */
+    val customTitle: String? = null,
+    /** 自定义显示作者（含 TXT 启发式提取结果）。导入查重、原文件校验与换源仍使用 author。 */
+    val customAuthor: String? = null,
+    /** 个人评分：0 表示未评分，1..10 对应 0.5..5.0 星（步进 0.5 星）。 */
+    val rating: Int = 0,
+    /** 迁入书架时还没有目录。第一次取回目录时用原章名对齐位置，随后清空。 */
+    val pendingChapterTitle: String? = null,
+) {
+    val displayTitle: String get() = customTitle ?: title
+    val displayAuthor: String get() = customAuthor ?: author
+    val displayCoverPath: String? get() = customCoverPath ?: coverPath
+}
+
+internal fun formatBookRating(rating: Int): String {
+    val clamped = rating.coerceIn(0, 10)
+    if (clamped == 0) return ""
+    val whole = clamped / 2
+    val half = if (clamped % 2 == 1) 5 else 0
+    return "$whole.$half"
+}
+
+internal fun BookEntity.hasSameReadingSource(other: BookEntity): Boolean =
+    type == other.type && localPath == other.localPath && sourceId == other.sourceId && bookUrl == other.bookUrl
 
 /** 阅读统计的轻量书目；不读取文件路径、封面、简介与阅读进度。 */
 data class StatsBook(val id: String, val title: String, val author: String, val hidden: Boolean)

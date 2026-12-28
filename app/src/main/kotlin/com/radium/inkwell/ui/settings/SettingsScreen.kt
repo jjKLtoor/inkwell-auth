@@ -2,50 +2,37 @@ package com.radium.inkwell.ui.settings
 
 import com.radium.inkwell.ui.bookshelf.rememberVisibleDuplicateCount
 import com.radium.inkwell.ui.bookshelf.StandaloneDuplicateBooksSheet
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.SwitchRow
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Copy
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.RssFeed
 import com.radium.inkwell.ui.components.SpinnerSettingRow
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Background
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Link
-import top.yukonga.miuix.kmp.icon.extended.Merge
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.extended.Timer
-import top.yukonga.miuix.kmp.icon.extended.Update
-import top.yukonga.miuix.kmp.icon.extended.UploadCloud
-import com.radium.inkwell.data.db.dao.BookDao
 import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.repo.describeSyncError
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
-import com.radium.inkwell.ui.stats.LatestRead
 import com.radium.inkwell.ui.stats.summarize
 import kotlinx.coroutines.flow.flowOn
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.platform.LocalContext
+import com.radium.inkwell.core.cache.ReaderFileCaches
+import com.radium.inkwell.data.repo.BookRepository
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.ChapterContentCache
@@ -55,6 +42,7 @@ import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
@@ -72,7 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -89,13 +77,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenReadingStats: () -> Unit,
+    onOpenTagManage: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenReading: () -> Unit,
-    onOpenRss: () -> Unit,
+    onOpenTranslationModels: () -> Unit,
     onOpenWebDav: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
-    val cache = koinInject<ChapterContentCache>()
+    val books = koinInject<BookRepository>()
+    val context = LocalContext.current
     val readingStats = koinInject<ReadingStatsRepository>()
     val webDavPrefs = koinInject<WebDavPrefs>()
     val syncConfig by webDavPrefs.config.collectAsStateWithLifecycle(initialValue = null)
@@ -105,16 +95,12 @@ fun SettingsScreen(
             .map { rows -> summarize(rows, LocalDate.now()) }
             .flowOn(Dispatchers.Default)
     }.collectAsStateWithLifecycle(initialValue = null)
-    // 概览卡铺底的封面：最近在读、没藏起来的那一本（见 BookDao.observeLatestRead）。null = 还在查
-    val bookDao = koinInject<BookDao>()
-    val latestRead by remember(bookDao) { bookDao.observeLatestRead().map(::LatestRead) }
-        .collectAsStateWithLifecycle(initialValue = null)
     val webDavRepo = koinInject<WebDavRepository>()
     /** 概览卡上点了「立即同步」、还没回来 */
     var syncing by remember { mutableStateOf(false) }
     val appPrefs = koinInject<AppPrefs>()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     // 提示一律走 MessageBus：emit 不挂起，转圈/「正在检查…」不必陪着提示多挂 4 秒，
     // 新提示也直接替换正在显示的那条
     val messages = remember { MessageBus() }
@@ -144,49 +130,44 @@ fun SettingsScreen(
         }
     }
     var confirmClearCache by remember { mutableStateOf(false) }
-    var cacheBytes by remember { mutableLongStateOf(-1L) }
+    var storage by remember { mutableStateOf<ChapterContentCache.Storage?>(null) }
+    var derived by remember { mutableStateOf<ReaderFileCaches.Snapshot?>(null) }
+    val cacheBytes = storage?.total?.bytes ?: -1L
     /** 正在删缓存：几千个文件要删一会儿，期间行上说一声、不许再点 */
     var clearingCache by remember { mutableStateOf(false) }
+    var checkingCache by remember { mutableStateOf(false) }
     val pruneDays = appPrefs.cacheAutoPruneDaysState.collectAsStateWithLifecycle().value
         ?: AppPrefs.DEFAULT_CACHE_AUTO_PRUNE_DAYS
     val autoCheckUpdate = appPrefs.autoCheckUpdateState.collectAsStateWithLifecycle().value ?: true
-    val duplicateCount = rememberVisibleDuplicateCount()
     var showDuplicates by remember { mutableStateOf(false) }
 
     suspend fun refreshCacheSize() {
-        cacheBytes = withContext(Dispatchers.IO) { cache.sizeBytes() }
+        storage = books.contentStorage()
+        derived = withContext(Dispatchers.IO) { ReaderFileCaches.stats(context.cacheDir) }
     }
-    LaunchedEffect(Unit) { refreshCacheSize() }
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
+    val scroll = rememberLazyListState()
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
         topBar = { AppTopBar("设置", topBarScroll, onBack = onBack, containerColor = pageColor) },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->
-        // 版本号从前钉在滚动区外面的页脚：列表在页脚上方就截断了，手势条底下垫的是一块空底色。
-        // 现在它是滚动内容的最后一行，整页能滚到手势条下面（见 AppScaffold）。内容不满一屏时仍压在底部：
-        // 滚动区最矮也是一整屏高（heightIn(min)），中间那个 weight 撑开 —— Column 在最大高度无界时，
-        // 按最小高度分配 weight，所以滚动容器里也撑得开
-        // 顶栏的高度也垫在滚动内容开头（而不是整块往下推），内容才滚得到玻璃顶栏下面
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .padding(padding.horizontalOnly()),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding.horizontalOnly()).pageScroll(),
+            state = scroll,
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + Dimens.gapS,
+                bottom = padding.calculateBottomPadding(),
+            ),
+            verticalArrangement = SettingsFooterArrangement,
+            overscrollEffect = null,
         ) {
-            val viewport = maxHeight
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .pageScroll()
-                    .verticalScroll(rememberScrollState(), overscrollEffect = null)
-                    .heightIn(min = viewport)
-                    .padding(top = padding.calculateTopPadding() + Dimens.gapS),
-            ) {
+            item(key = "overview") {
                 SettingsOverviewCard(
-                    latestRead = latestRead,
                     reading = readingSummary,
                     sync = syncConfig,
                     syncing = syncing,
@@ -194,126 +175,173 @@ fun SettingsScreen(
                     onOpenWebDav = onOpenWebDav,
                     onSyncNow = ::syncNow,
                 )
+            }
 
-                SectionHeader("阅读与外观")
-                SettingGroup {
-                    SettingRow(
-                        title = "来源与净化",
-                        icon = MiuixIcons.Notes,
-                        onClick = onOpenReading,
-                        position = SettingGroupPosition.First,
-                    )
-                    SettingRow(
-                        title = "外观",
-                        icon = MiuixIcons.Background,
-                        onClick = onOpenAppearance,
-                        position = SettingGroupPosition.Middle,
-                    )
-                    SettingRow(
-                        title = "订阅源",
-                        icon = Icons.Outlined.RssFeed,
-                        onClick = onOpenRss,
-                        position = SettingGroupPosition.Last,
-                    )
+            item(key = "reading") {
+                Column {
+                    SectionHeader("阅读与外观")
+                    SettingGroup {
+                        SettingRow(
+                            title = "来源与净化",
+                            icon = AppIcons.Notes,
+                            onClick = onOpenReading,
+                            position = SettingGroupPosition.First,
+                        )
+                        SettingRow(
+                            title = "标签管理",
+                            icon = AppIcons.Bookmark,
+                            onClick = onOpenTagManage,
+                            position = SettingGroupPosition.Middle,
+                        )
+                        SettingRow(
+                            title = "外观",
+                            icon = AppIcons.Background,
+                            onClick = onOpenAppearance,
+                            position = SettingGroupPosition.Middle,
+                        )
+                        SettingRow(
+                            title = "翻译模型",
+                            icon = AppIcons.Translate,
+                            onClick = onOpenTranslationModels,
+                            position = SettingGroupPosition.Last,
+                        )
+                    }
                 }
+            }
 
-                SectionHeader("同步与存储")
-                SettingGroup {
-                    // 同步状态与「立即同步」在顶上的概览卡里，这一行只是进 WebDAV 页的入口
-                    SettingRow(
-                        title = "WebDAV 备份同步",
-                        icon = MiuixIcons.UploadCloud,
-                        onClick = onOpenWebDav,
-                        position = SettingGroupPosition.First,
-                    )
-                    SpinnerSettingRow(
-                        title = "自动清理已读缓存",
-                        icon = MiuixIcons.Timer,
-                        options = PRUNE_OPTIONS,
-                        selectedId = pruneDays.toString(),
-                        onSelect = { opt ->
-                            opt.id.toIntOrNull()
-                                ?.takeIf { it in AppPrefs.CACHE_AUTO_PRUNE_DAYS_OPTIONS }
-                                ?.let { days -> scope.launch { appPrefs.setCacheAutoPruneDays(days) } }
-                        },
-                        position = SettingGroupPosition.Middle,
-                    )
-                    SettingRow(
-                        title = "清除正文缓存",
-                        icon = MiuixIcons.Delete,
-                        value = when {
-                            clearingCache -> "正在清除…"
-                            cacheBytes < 0 -> "正在统计…"
-                            cacheBytes == 0L -> "暂无缓存"
-                            else -> formatSize(cacheBytes)
-                        },
-                        // 没东西可清、或正在清时不给点：从前「暂无缓存」照样能点，点了什么都不发生
-                        onClick = if (cacheBytes > 0 && !clearingCache) ({ confirmClearCache = true }) else null,
-                        position = SettingGroupPosition.Middle,
-                    )
-                    // 书架上那张提示卡点了 ✕、或在外观里关了提示之后，从这里还能进去整理。
-                    // 设置页一个字不提隐藏：只数、只整理没隐藏的书（见 rememberVisibleDuplicateCount）
-                    SettingRow(
-                        title = "整理重复的书",
-                        icon = MiuixIcons.Copy,
-                        value = when (duplicateCount) {
-                            null -> null
-                            0 -> "没有重复"
-                            else -> "$duplicateCount 组"
-                        },
-                        onClick = if ((duplicateCount ?: 0) > 0) ({ showDuplicates = true }) else null,
-                        position = SettingGroupPosition.Last,
-                    )
+            item(key = "storage") {
+                val duplicateCount = rememberVisibleDuplicateCount()
+                LaunchedEffect(Unit) {
+                    if (cacheBytes < 0) refreshCacheSize()
                 }
-
-                SectionHeader("更新")
-                SettingGroup {
-                    // 启动时在后台查到了新版：写「0.5.5 可更新」，没看过那一版的弹窗时再亮一个红点（同书架齿轮上那个）。
-                    // 点一下直接弹那一版，不再转一圈重查（见 UpdateCheckState）
-                    SettingRow(
-                        title = "检查更新",
-                        icon = MiuixIcons.Update,
-                        value = when {
-                            updateCheck.checking -> "正在检查…"
-                            updateCheck.available != null -> "${updateCheck.available} 可更新"
-                            else -> null
-                        },
-                        badge = updateCheck.dot && !updateCheck.checking,
-                        onClick = updateCheck.check,
-                        position = SettingGroupPosition.First,
-                    )
-                    SwitchRow(
-                        title = "启动时检查更新",
-                        icon = MiuixIcons.Refresh,
-                        checked = autoCheckUpdate,
-                        onCheckedChange = { on -> scope.launch { appPrefs.setAutoCheckUpdate(on) } },
-                        position = SettingGroupPosition.Middle,
-                    )
-                    // 更新源 / 渠道从前单独占一个二级页（整页就这两行），现在直接摆在这里，点了从行上弹出选项
-                    UpdateSourceRow(
-                        current = updateCheck.source,
-                        onPick = { picked -> scope.launch { appPrefs.setUpdateSource(picked) } },
-                        icon = MiuixIcons.Link,
-                        position = SettingGroupPosition.Middle,
-                    )
-                    UpdateChannelRow(
-                        current = updateCheck.channel,
-                        onPick = { picked -> scope.launch { appPrefs.setUpdateChannel(picked) } },
-                        icon = MiuixIcons.Merge,
-                        position = SettingGroupPosition.Last,
-                    )
+                Column {
+                    SectionHeader("同步与存储")
+                    SettingGroup {
+                        // 同步状态与「立即同步」在顶上的概览卡里，这一行只是进 WebDAV 页的入口
+                        SettingRow(
+                            title = "WebDAV 备份同步",
+                            icon = AppIcons.UploadCloud,
+                            onClick = onOpenWebDav,
+                            position = SettingGroupPosition.First,
+                        )
+                        SpinnerSettingRow(
+                            title = "自动清理已读缓存",
+                            icon = AppIcons.Timer,
+                            options = PRUNE_OPTIONS,
+                            selectedId = pruneDays.toString(),
+                            onSelect = { opt ->
+                                opt.id.toIntOrNull()
+                                    ?.takeIf { it in AppPrefs.CACHE_AUTO_PRUNE_DAYS_OPTIONS }
+                                    ?.let { days -> scope.launch { appPrefs.setCacheAutoPruneDays(days) } }
+                            },
+                            position = SettingGroupPosition.Middle,
+                        )
+                        SettingRow(
+                            title = "清除正文缓存",
+                            icon = AppIcons.Delete,
+                            value = when {
+                                clearingCache -> "正在清除…"
+                                checkingCache || cacheBytes < 0 -> "正在统计…"
+                                cacheBytes == 0L -> "暂无缓存"
+                                else -> formatSize(cacheBytes)
+                            },
+                            // 没东西可清、或正在清时不给点：从前「暂无缓存」照样能点，点了什么都不发生
+                            onClick = if (cacheBytes > 0 && !clearingCache && !checkingCache) ({
+                                checkingCache = true
+                                scope.launch {
+                                    try {
+                                        storage = books.contentStorage()
+                                        confirmClearCache = true
+                                    } finally {
+                                        checkingCache = false
+                                    }
+                                }
+                            }) else null,
+                            position = SettingGroupPosition.Middle,
+                        )
+                        derived?.let { usage ->
+                            val bytes = usage.translations.bytes + usage.text.bytes
+                            if (bytes > 0) SettingRow(
+                                title = "自动管理的缓存",
+                                icon = AppIcons.Folder,
+                                value = formatSize(bytes),
+                                subtitle = "译文 ${formatSize(usage.translations.bytes)} · TXT 索引和副本 ${formatSize(usage.text.bytes)}",
+                                position = SettingGroupPosition.Middle,
+                            )
+                        }
+                        // 书架上那张提示卡点了 ✕、或在外观里关了提示之后，从这里还能进去整理。
+                        // 设置页一个字不提隐藏：只数、只整理没隐藏的书（见 rememberVisibleDuplicateCount）
+                        SettingRow(
+                            title = "整理重复的书",
+                            icon = AppIcons.Copy,
+                            value = when (duplicateCount) {
+                                null -> null
+                                0 -> "没有重复"
+                                else -> "$duplicateCount 组"
+                            },
+                            onClick = if ((duplicateCount ?: 0) > 0) ({ showDuplicates = true }) else null,
+                            position = SettingGroupPosition.Last,
+                        )
+                    }
                 }
+            }
 
+            item(key = "updates") {
+                Column {
+                    SectionHeader("更新")
+                    SettingGroup {
+                        // 启动时在后台查到了新版：写「0.5.5 可更新」，没看过那一版的弹窗时再亮一个红点（同书架齿轮上那个）。
+                        // 手动点击仍会重新联网确认最新版本，避免常驻进程停留在旧缓存（见 UpdateCheckState）。
+                        SettingRow(
+                            title = "检查更新",
+                            icon = AppIcons.Update,
+                            value = when {
+                                updateCheck.downloadingPercent != null -> "正在下载 ${updateCheck.downloadingPercent}%"
+                                updateCheck.checking -> "正在检查…"
+                                updateCheck.readyVersion != null -> "${updateCheck.readyVersion} 待安装"
+                                updateCheck.available != null -> "${updateCheck.available} 可更新"
+                                else -> null
+                            },
+                            badge = updateCheck.dot && !updateCheck.checking,
+                            onClick = updateCheck.check,
+                            position = SettingGroupPosition.First,
+                        )
+                        SwitchRow(
+                            title = "启动时检查更新",
+                            icon = AppIcons.Refresh,
+                            checked = autoCheckUpdate,
+                            onCheckedChange = { on -> scope.launch { appPrefs.setAutoCheckUpdate(on) } },
+                            position = SettingGroupPosition.Middle,
+                        )
+                        // 更新源 / 渠道从前单独占一个二级页（整页就这两行），现在直接摆在这里，点了从行上弹出选项
+                        UpdateSourceRow(
+                            current = updateCheck.source,
+                            onPick = { picked -> scope.launch { appPrefs.setUpdateSource(picked) } },
+                            icon = AppIcons.Link,
+                            position = SettingGroupPosition.Middle,
+                        )
+                        UpdateChannelRow(
+                            current = updateCheck.channel,
+                            onPick = { picked -> scope.launch { appPrefs.setUpdateChannel(picked) } },
+                            icon = AppIcons.Merge,
+                            position = SettingGroupPosition.Last,
+                        )
+                    }
+                }
+            }
+
+            item(key = "about") {
                 SettingGroup {
                     SettingRow(
                         title = "关于",
-                        icon = MiuixIcons.Info,
+                        icon = AppIcons.Info,
                         onClick = onOpenAbout,
                         position = SettingGroupPosition.Alone,
                     )
                 }
+            }
 
-                Spacer(Modifier.weight(1f))
+            item(key = "version") {
                 Text(
                     "Inkwell  v${updateCheck.currentVersion}",
                     Modifier
@@ -322,7 +350,7 @@ fun SettingsScreen(
                             start = Dimens.rowHorizontal,
                             end = Dimens.rowHorizontal,
                             top = Dimens.gapXL,
-                            bottom = Dimens.gapXL + padding.calculateBottomPadding(),
+                            bottom = Dimens.gapXL,
                         ),
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -338,27 +366,64 @@ fun SettingsScreen(
         StandaloneDuplicateBooksSheet(messages = messages, onDismiss = { showDuplicates = false })
     }
 
-    if (confirmClearCache) {
+    if (confirmClearCache) storage?.let { snapshot ->
+        var includeProtected by remember { mutableStateOf(false) }
+        val selected = if (includeProtected) snapshot.temporary + snapshot.protected else snapshot.temporary
         AppAlertDialog(
             onDismissRequest = { confirmClearCache = false },
             title = "清除正文缓存",
-            text = "将删除已下载的 ${formatSize(cacheBytes)} 章节正文。" +
-                "书架、阅读进度和来源都不受影响，下次阅读时如需正文会重新加载。",
+            text = buildString {
+                if (selected.books > 0) {
+                    append("将清除 ${selected.books} 本书的正文 ${formatSize(selected.text)} 和插图 ${formatSize(selected.images)}。")
+                    append("书架和阅读进度会保留，再次阅读可能需要联网。")
+                } else append("暂无可清除的临时正文。")
+                if (snapshot.unfinished.books > 0) {
+                    append("\n已跳过 ${snapshot.unfinished.books} 本有未完成任务的书。")
+                }
+            },
             confirmText = "清除",
+            confirmEnabled = selected.bytes > 0,
             onConfirm = {
                 confirmClearCache = false
                 clearingCache = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) { cache.clearAll() }
+                        val cleared = books.clearContentCache(includeProtected, snapshot)
                         refreshCacheSize()
+                        messages.emit(if (cleared == selected.books) "已清除所选缓存" else "已清理 $cleared 本，跳过了有变化的书")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        messages.emit("部分缓存未能清除，请稍后重试")
                     } finally {
                         clearingCache = false
                     }
-                    messages.emit("已清除正文缓存")
                 }
             },
-        )
+        ) {
+            if (snapshot.protected.books > 0) {
+                SwitchRow(
+                    title = "同时清除离线和旧版缓存",
+                    subtitle = "${snapshot.protected.books} 本，共 ${formatSize(snapshot.protected.bytes)}",
+                    checked = includeProtected,
+                    onCheckedChange = { includeProtected = it },
+                    position = SettingGroupPosition.Middle,
+                    compact = true,
+                )
+            }
+        }
+    }
+}
+
+// Keep the version at the bottom when the sections fit within the viewport.
+private object SettingsFooterArrangement : Arrangement.Vertical {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
+        var position = 0
+        sizes.forEachIndexed { index, size ->
+            if (index == sizes.lastIndex) position = maxOf(position, totalSize - size)
+            outPositions[index] = position
+            position += size
+        }
     }
 }
 
@@ -367,21 +432,21 @@ private val PRUNE_OPTIONS = listOf(
     PickerOption(
         id = "0",
         label = "关闭",
-        subtitle = "已读章节正文和订阅文章一直保留，章节可手动清除",
+        subtitle = "保留已读章节的正文缓存，可手动清除",
     ),
     PickerOption(
         id = "7",
         label = "7 天",
-        subtitle = "进度之前且超过 7 天未回看的章节、订阅里 7 天没再出现的文章会删掉缓存",
+        subtitle = "清理当前进度之前、超过 7 天未回看的章节缓存",
     ),
     PickerOption(
         id = "14",
         label = "14 天",
-        subtitle = "进度之前且超过 14 天未回看的章节、订阅里 14 天没再出现的文章会删掉缓存",
+        subtitle = "清理当前进度之前、超过 14 天未回看的章节缓存",
     ),
     PickerOption(
         id = "30",
         label = "30 天",
-        subtitle = "进度之前且超过 30 天未回看的章节、订阅里 30 天没再出现的文章会删掉缓存",
+        subtitle = "清理当前进度之前、超过 30 天未回看的章节缓存",
     ),
 )

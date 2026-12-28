@@ -2,6 +2,7 @@ package com.radium.inkwell.data.prefs
 
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
+import com.radium.inkwell.reader.api.FlipAnimation
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
@@ -31,10 +32,14 @@ class LayoutSchemeTest {
 
     @Test
     fun `套方案不动纸色和翻页这些非排版设置`() {
-        val base = ReaderSettings(theme = ReaderTheme.KRAFT, autoFlipSeconds = 30, volumeKeyFlip = false)
+        val base = ReaderSettings(
+            theme = ReaderTheme.KRAFT,
+            flipAnimation = FlipAnimation.SLIDE,
+            volumeKeyFlip = false,
+        )
         val applied = LayoutScheme.capture("紧凑", tight).applyTo(base)
         assertEquals(ReaderTheme.KRAFT, applied.theme)
-        assertEquals(30, applied.autoFlipSeconds)
+        assertEquals(FlipAnimation.SLIDE, applied.flipAnimation)
         assertFalse(applied.volumeKeyFlip)
     }
 
@@ -60,6 +65,7 @@ class LayoutSchemeTest {
         val decoded = LayoutSchemeCodec.decode("""[{"name":"旧方案","fontSizeSp":20.0}]""").single()
         assertEquals(20f, decoded.fontSizeSp)
         assertEquals(0f, decoded.letterSpacingEm)
+        assertEquals(2f, decoded.applyTo(ReaderSettings()).firstLineIndentEm)
         assertTrue(decoded.justify)
         assertEquals(ReaderSettings.FONT_WEIGHT_NORMAL, decoded.bodyFontWeight)
     }

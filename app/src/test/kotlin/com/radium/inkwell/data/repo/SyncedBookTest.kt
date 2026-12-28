@@ -5,7 +5,9 @@ import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -14,6 +16,40 @@ import kotlin.test.assertTrue
  * 算错一次的代价：别的设备加上架的书在这台永远看不见，或换源后进度与目录错位、落后好几章。
  */
 class SyncedBookTest {
+
+    @Test
+    fun `invalid max readAt is rejected before sync can persist it`() {
+        assertFailsWith<IllegalArgumentException> {
+            applySyncedBook(local(), remote(readAt = Long.MAX_VALUE))
+        }
+    }
+
+    @Test
+    fun `首次恢复和后续同步均保留胜出进度的迁入章名标志`() {
+        for (title in listOf(null, "", "归途")) {
+            val migrated = local(readAt = 200).copy(pendingChapterTitle = title)
+            val backup = migrated.toBackupBook()
+            assertEquals(title, backup.toSyncedBook().pendingChapterTitle)
+            for (source in listOf("s", "other")) {
+                val stale = local(source, readAt = 100).copy(pendingChapterTitle = "旧章")
+                assertEquals(title, applySyncedBook(stale, backup).entity.pendingChapterTitle)
+                assertEquals(title, applySyncedBook(migrated, stale.toBackupBook()).entity.pendingChapterTitle)
+            }
+            assertNull(migrated.copy(deleted = true).toBackupBook().pendingChapterTitle)
+            assertNull(backup.copy(deleted = true).toSyncedBook().pendingChapterTitle)
+        }
+    }
+
+    @Test
+    fun `同步更新保留本机自选封面 删除书籍时清除引用`() {
+        val custom = "/covers/selected.png"
+        val existing = local().copy(coverPath = "https://s/cover.jpg", customCoverPath = custom)
+        val changed = applySyncedBook(existing, remote(updatedAt = 200)).entity
+        assertEquals(custom, changed.displayCoverPath)
+        assertEquals(existing.coverPath, changed.coverPath)
+        val deleted = applySyncedBook(changed, remote(updatedAt = 300, deleted = true)).entity
+        assertNull(deleted.customCoverPath)
+    }
 
     @Test
     fun `移出书架同步保留文件与阅读记录且不当成远端删除`() {
@@ -166,6 +202,29 @@ class SyncedBookTest {
         val existing = local(readChapter = 30, readAt = 300, updatedAt = 300, totalChapters = 60)
         val synced = applySyncedBook(existing, remote(readChapter = 20, readAt = 200, updatedAt = 200, totalChapters = 60))
         assertEquals(existing, synced.entity)
+    }
+
+    @Test
+    fun `删除清空位置和锚点 重新加入不沿用旧版墓碑的进度`() {
+        val existing = local(readChapter = 8, readAt = 500).copy(
+            openedAt = 501, readCharOffset = 12, nativeChapterUrl = "url",
+            nativeTextHash = "hash", pendingChapterTitle = "归途",
+        )
+        val stale = remote(readChapter = 5, readAt = 400, updatedAt = 200, deleted = true)
+        val cleared = applySyncedBook(existing, stale).entity
+        assertEquals(0, cleared.readChapterIndex)
+        assertEquals(0, cleared.readCharOffset)
+        assertEquals(0L, cleared.readAt)
+        assertEquals(0L, cleared.openedAt)
+        assertNull(cleared.nativeChapterUrl)
+        assertNull(cleared.nativeTextHash)
+        assertNull(cleared.pendingChapterTitle)
+        val readded = applySyncedBook(existing.copy(deleted = true), remote(updatedAt = 300, readAt = 0)).entity
+        assertFalse(readded.deleted)
+        assertEquals(0, readded.readChapterIndex)
+        assertEquals(0L, readded.readAt)
+        assertEquals(0L, readded.openedAt)
+        assertEquals(readded, applySyncedBook(readded, stale).entity)
     }
 
     @Test

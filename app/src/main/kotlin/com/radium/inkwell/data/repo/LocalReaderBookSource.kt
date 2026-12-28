@@ -2,12 +2,25 @@ package com.radium.inkwell.data.repo
 
 import com.radium.inkwell.core.model.BookHandle
 import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.reader.api.ReaderBookSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** 本地书的阅读数据源：包装 BookHandle，IO 线程加载 */
-class LocalReaderBookSource(private val handle: BookHandle) : ReaderBookSource, AutoCloseable {
+class LocalReaderBookSource private constructor(private val shared: SharedHandle) : ReaderBookSource, AutoCloseable {
+    constructor(handle: BookHandle) : this(SharedHandle(handle))
+
+    private val handle get() = shared.handle
+    private var closed = false
+
+    /** 阅读页面和后台朗读各持有一份；正在 IO 线程读取时也不能关文件。 */
+    @Synchronized
+    internal fun retain(): LocalReaderBookSource {
+        check(!closed)
+        shared.retain()
+        return LocalReaderBookSource(shared)
+    }
 
     val toc get() = handle.toc
     internal val hasNestedToc = handle.toc.any { it.level > 0 }
@@ -18,11 +31,15 @@ class LocalReaderBookSource(private val handle: BookHandle) : ReaderBookSource, 
         handle.chapters.getOrNull(index)?.title
 
     override suspend fun loadChapter(index: Int): ChapterContent = withContext(Dispatchers.IO) {
-        handle.loadChapter(index)
+        retain().use { it.handle.loadChapter(index) }
     }
 
     override suspend fun loadImage(resourceId: String): ByteArray? = withContext(Dispatchers.IO) {
-        handle.loadResource(resourceId)?.data
+        retain().use { it.handle.loadResource(resourceId)?.data }
+    }
+
+    suspend fun resolveFootnote(noteId: String): FootnoteBody? = withContext(Dispatchers.IO) {
+        retain().use { it.handle.resolveFootnote(noteId) }
     }
 
     /**
@@ -32,5 +49,23 @@ class LocalReaderBookSource(private val handle: BookHandle) : ReaderBookSource, 
      */
     override suspend fun prefetchChapter(index: Int) = Unit
 
-    override fun close() = handle.close()
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        shared.release()
+    }
+
+    private class SharedHandle(val handle: BookHandle) {
+        private var references = 1
+
+        @Synchronized
+        fun retain() { references++ }
+
+        @Synchronized
+        fun release() {
+            references--
+            if (references == 0) handle.close()
+        }
+    }
 }

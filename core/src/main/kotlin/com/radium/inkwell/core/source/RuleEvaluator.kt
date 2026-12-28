@@ -8,7 +8,6 @@ import com.radium.inkwell.core.source.js.EngineJsHttp
 import com.radium.inkwell.core.source.js.ScriptJson
 import com.radium.inkwell.core.source.js.SourceBridge
 import com.radium.inkwell.core.source.js.StrResponse
-import com.radium.inkwell.core.source.rss.RssXmlParser
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
@@ -41,6 +40,7 @@ class EvalContext private constructor(
     val baseUrl: String,
     val vars: Map<String, String>,
     val js: JsContext,
+    internal val nativeRules: NativeSourceRules? = null,
 ) {
     constructor(
         element: Element?,
@@ -63,8 +63,11 @@ class EvalContext private constructor(
         vars: Map<String, String> = this.vars,
         js: JsContext = this.js,
     ): EvalContext =
-        if (element === KEEP) EvalContext(elementRef, isPage, json, baseUrl, vars, js)
-        else EvalContext(element, json, baseUrl, vars, js)
+        if (element === KEEP) EvalContext(elementRef, isPage, json, baseUrl, vars, js, nativeRules)
+        else EvalContext(lazyOf(element), element is Document, json, baseUrl, vars, js, nativeRules)
+
+    internal fun withNativeRules(rules: NativeSourceRules?): EvalContext =
+        if (rules == null) this else EvalContext(elementRef, isPage, json, baseUrl, vars, js, rules)
 
     /** 把 [text]（上一步的产物、脚本拼出的页面）当一份新的整页内容，其余照旧 */
     fun asPage(text: String): EvalContext = page(text, baseUrl, vars, js)
@@ -168,6 +171,15 @@ class RuleEvaluator(
 
     /** 求值为节点列表（list 规则用）；每个节点携带原上下文的 baseUrl/vars */
     fun evalToNodes(node: RuleNode, ctx: EvalContext): List<EvalContext> = when (node) {
+        is HtmlSelection ->
+            ctx.element?.let(node.selection::elements).orEmpty().map { ctx.copy(element = it, json = null) }
+        is InferredSelection -> evalToNodes(if (isJsonContext(ctx)) node.json else node.html, ctx)
+        is JsonInterpolation -> evalToNodes(node.path, ctx)
+        is TemplateValue -> evalNativeTemplate(node.template, ctx, keepMissing = false)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { listOf(ctx.copy(element = null, json = it)) }.orEmpty()
+        // A bare @get in a list can become a dynamic selector. Only string extraction compiles it.
+        is StoredSourceVariable -> error("A stored variable requires string extraction")
         is RuleNode.Legado -> bareJsonPath(node.rule, ctx)
             ?.let { path -> evalToNodes(LegadoRuleAnalyzer.analyzeAsJson(node.rule) ?: RuleNode.JsonPath(path), ctx) }
             ?: implicitXPath(node.rule, ctx)
@@ -211,7 +223,7 @@ class RuleEvaluator(
      *
      * 从前整条管道先求成字符串、再把字符串转回节点：尾规则是 CSS 的，不带 `@text` 的选择器求不出字符串，列表直接为空；
      * 是 XPath 的，取到的是各项的文字，后面的书名、链接规则落在纯文本上，一个也取不到。
-     * 书源里三十来个搜索 / 目录这么写，翻译类订阅源的文章列表也是（脚本先把整份 feed 过一遍翻译，再 `//item`）。
+     * 搜索和目录规则中常见这种写法。
      * JSON 收尾的（`<js>…</js>$.data.list`）原来那条路是对的，走这里结果一样，只是少序列化一遍。
      */
     private fun tailRuleNodes(node: RuleNode.Pipe, ctx: EvalContext): List<EvalContext>? {
@@ -336,6 +348,16 @@ class RuleEvaluator(
 
     /** 求值为字符串列表；空串结果被丢弃 */
     fun evalToStrings(node: RuleNode, ctx: EvalContext): List<String> = when (node) {
+        is HtmlSelection -> ctx.element?.let(node.selection::strings).orEmpty()
+        is InferredSelection -> evalToStrings(if (isJsonContext(ctx)) node.json else node.html, ctx)
+        is JsonInterpolation -> evalNativeTemplate(node.template, ctx, keepMissing = true)?.let(::listOf)
+            ?: when (val path = node.path) {
+                is RuleNode.JsonPath -> jsonToStrings(readJsonPath(path.path, ctx))
+                else -> evalToStrings(path, ctx)
+            }
+        is TemplateValue -> evalNativeTemplate(node.template, ctx, keepMissing = false)
+            ?.takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty()
+        is StoredSourceVariable -> ctx.js.scriptVars[node.name]?.takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty()
         is RuleNode.Legado -> regexGroupRule(node.rule, ctx) ?: run {
             val resolved = withGetVars(node.rule, ctx)
             // `@get:{n}` 整段就是取值（init 里 @put 之后的 name/author 常这么写）。
@@ -386,7 +408,7 @@ class RuleEvaluator(
         val out = StringBuilder()
         var from = 0
         while (at >= 0) {
-            val close = closingBrace(rule, at)
+            val close = jsonBraceClose(rule, at)
             if (close < 0) break
             val value = nestedJsonRule(rule.substring(at + 1, close), ctx)
             if (value.isNotEmpty()) {
@@ -397,18 +419,6 @@ class RuleEvaluator(
         }
         if (from == 0) return null
         return out.append(rule, from, rule.length).toString()
-    }
-
-    /** 从 `{`（下标 open）起按花括号配对找到匹配的 `}`；JSONPath 过滤器里的 `{…}` 一并计入。找不到返回 -1 */
-    private fun closingBrace(s: String, open: Int): Int {
-        var depth = 0
-        for (i in open until s.length) {
-            when (s[i]) {
-                '{' -> depth++
-                '}' -> if (--depth == 0) return i
-            }
-        }
-        return -1
     }
 
     /**
@@ -429,14 +439,33 @@ class RuleEvaluator(
      * 从前把整段当一条裸 JSONPath：`$.recommend_count||$.booknum` 匹配不到任何东西，晋江书单的「12 本 345 收藏」
      * 成了「本 收藏」；多条结果也只取第一条。
      */
-    private fun nestedJsonRule(body: String, ctx: EvalContext): String {
-        val node = LegadoRuleAnalyzer.analyze(body)
+    private fun nestedJsonRule(body: String, ctx: EvalContext): String =
+        nestedJsonValue(LegadoRuleAnalyzer.analyze(body), ctx)
+
+    private fun nestedJsonValue(node: RuleNode, ctx: EvalContext): String {
         if (node is RuleNode.Pipe && node.ops.all { it is PipeOp.RegexReplace || it is PipeOp.RegexReplaceFirst }) {
             val joined = evalToStrings(node.source, ctx).joinToString("\n")
             if (joined.isEmpty()) return ""
             return node.ops.fold(listOf(joined)) { acc, op -> applyOp(op, acc, ctx) }.firstOrNull().orEmpty()
         }
         return evalToStrings(node, ctx).joinToString("\n")
+    }
+
+    private fun evalNativeTemplate(template: NativeTemplate, ctx: EvalContext, keepMissing: Boolean): String? {
+        val out = StringBuilder()
+        var from = 0
+        for ((start, end, expression) in template.bindings) {
+            val value = when (expression) {
+                NativeTemplate.Expression.BaseUrl -> ctx.baseUrl
+                is NativeTemplate.Expression.Json -> nestedJsonValue(expression.node, ctx)
+                is NativeTemplate.Expression.Html -> evalToStrings(expression.node, ctx).firstOrNull().orEmpty()
+            }
+            if (keepMissing && value.isEmpty()) continue
+            out.append(template.text, from, start).append(value)
+            from = end
+        }
+        if (keepMissing && from == 0) return null
+        return out.append(template.text, from, template.text.length).toString()
     }
 
     /** `%%`：各段结果轮流取一条（a1、b1、a2、b2…），短的取完就跳过（同 Legado） */
@@ -484,19 +513,23 @@ class RuleEvaluator(
     /**
      * 纯 JSON 上下文（列表里的一条 JSON、脚本吐出来的对象）上的裸字段名：`title`、`data.list[*]`。
      * Legado 对 JSON 内容默认按 JSONPath 求值，jayway 自己会补上 `$.`；我们默认交给 Jsoup，上下文里又没有元素，
-     * 从前一律空 —— 订阅源 `"ruleTitle": "title"` 这种写法，标题、链接全空。
+     * 直接交给 Jsoup 会丢掉标题和链接。
      * 有元素的上下文（HTML 页面）、`@` 开头的、带模板的不动。
      */
     private fun bareJsonPath(rule: String, ctx: EvalContext): String? {
-        val json = ctx.json ?: return null
         // 页面一级的上下文同时带着 Jsoup 文档和原文（BookSourceEngine.pageContext）：原文本身是 JSON 才按 JSONPath 走，
         // 同 Legado 的 isJSON —— 内容是 JSON 时，不带前缀的规则一律是 JSONPath（Jayway 自己补 `$.`）。
         // 从前这一级只认 `$.` 开头的：接口源把列表写成 `data.books`、详情 init 写成 `data.book`，
         // 被当成 CSS 选择器去 HTML 里找，一个节点都没有（七猫的接口源搜索、详情全空）
         // 先看原文：原文是 JSON 就用不着文档，别为了这句判断把整页解析一遍（见 EvalContext.page）
-        if (!(json is String && looksLikeJson(json)) && ctx.element != null) return null
+        if (!isJsonContext(ctx)) return null
         if (rule.isBlank() || rule.startsWith("@") || rule.contains("{{")) return null
         return "$." + rule.trim()
+    }
+
+    private fun isJsonContext(ctx: EvalContext): Boolean {
+        val json = ctx.json ?: return false
+        return (json is String && looksLikeJson(json)) || ctx.element == null
     }
 
     /** 同 Legado 的 `String.isJson()`：去掉首尾空白后由 `{…}` 或 `[…]` 包住。只看两头，不为判断复制几 MB 的响应体 */
@@ -680,33 +713,15 @@ class RuleEvaluator(
                 break
             }
             out.append(template, i, start)
-            val close = matchingClose(template, start)
-            if (close < 0) { // 没配对上，原样留着
+            val end = LegadoRuleAnalyzer.templateEnd(template, start)
+            if (end < 0) { // 没配对上，原样留着
                 out.append(template, start, template.length)
                 break
             }
-            out.append(evalTemplateExpr(template.substring(start + 2, close).trim(), ctx))
-            i = close + 2
+            out.append(evalTemplateExpr(template.substring(start + 2, end - 2).trim(), ctx))
+            i = end
         }
         return out.toString()
-    }
-
-    /** 从 `{{` 起找配对的 `}}`（按双花括号计数，JS 里的对象字面量是单花括号，不受影响） */
-    private fun matchingClose(s: String, start: Int): Int {
-        var depth = 0
-        var i = start
-        while (i < s.length - 1) {
-            when {
-                s.startsWith("{{", i) -> { depth++; i += 2 }
-                s.startsWith("}}", i) -> {
-                    depth--
-                    if (depth == 0) return i
-                    i += 2
-                }
-                else -> i++
-            }
-        }
-        return -1
     }
 
     private fun evalTemplateExpr(body: String, ctx: EvalContext): String {
@@ -752,7 +767,7 @@ class RuleEvaluator(
         else GET_VAR.replace(rule) { m -> ctx.js.scriptVars[m.groupValues[1].trim()].orEmpty() }
 
     private fun isBareGetRule(rule: String): Boolean =
-        GET_VAR.matchEntire(rule.trim()) != null
+        storedVariableName(rule) != null
 
     /**
      * `@put:{"k":"规则"}`：每条规则在当前内容上求值，结果存进变量表。
@@ -807,15 +822,18 @@ class RuleEvaluator(
             // Legado replaceFirst：取首个匹配、在其匹配区间内替换；未命中则清空（抽取语义）
             // 编译也放进 runCatching：坏正则同样按「未命中」清空，别抛出去
             runCatching {
-                val re = regexOf(op.pattern)
-                guardedRegex(op.pattern) {
-                    re.find(guarded(s))?.let { re.replaceFirst(it.value, op.replacement) } ?: ""
-                }
+                replaceLegadoFirstMatch(regexOf(op.pattern), s, op.replacement)
             }.getOrDefault("")
         }
         is PipeOp.Put -> {
             applyPut(op.spec, ctx)
             list // 只有副作用
+        }
+        is BindSourceVariables -> {
+            for ((key, node) in op.rules) {
+                ctx.js.scriptVars[key] = runCatching { evalToStrings(node, ctx).firstOrNull() }.getOrNull().orEmpty()
+            }
+            list
         }
         is PipeOp.Rule -> {
             // 上一步的产物是一段新内容（HTML 或 JSON），在它上面重新求值
@@ -1114,22 +1132,54 @@ class RuleEvaluator(
     }
 }
 
+internal fun replaceLegadoFirstMatch(regex: Regex, value: String, replacement: String): String {
+    val pattern = regex.pattern
+    if (RegexWatchdog.isPoisoned(pattern)) throw RegexBudgetExceeded()
+    return RegexWatchdog.run(current = { pattern }) {
+        regex.find(GuardedText(value, Budget()))?.let { regex.replaceFirst(it.value, replacement) }.orEmpty()
+    }
+}
+
 // ---- 页面解析 ----
 
 /**
- * 抓回来的内容（整页、脚本产物）→ Jsoup 文档。以 `<?xml` 开头的按 **XML** 解析，同 Legado 的 AnalyzeByJSoup / AnalyzeByXPath。
- *
- * HTML 解析器认 HTML 的标签语义，拿它解析 RSS 会丢东西：`<link>` 在 HTML 里是空元素，
- * `<link>https://…</link>` 的地址被挤到元素外面，`link@text`、`//link/text()` 一律取空 —— 订阅源写规则取 feed 的，
- * 文章链接就这么全没了。只看开头、不先 trim：阅读也只认紧贴开头的声明，开头带空白的 XHTML 页照旧按 HTML 解析。
+ * 书源规则处理整页或脚本产物时，XML 文档要保留 `<link>` 内的文本。
+ * HTML 解析器会把它当成空元素，导致 `link@text` 和 `//link/text()` 取不到地址。
  */
 internal fun parsePage(text: String, baseUrl: String): Document =
     if (isXmlText(text)) Jsoup.parse(text, baseUrl, org.jsoup.parser.Parser.xmlParser())
     else Jsoup.parse(text, baseUrl)
 
-private fun isXmlText(text: String): Boolean =
-    text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<?xml", ignoreCase = true) ||
-        RssXmlParser.looksLikeFeed(text)
+private fun isXmlText(text: String): Boolean {
+    if (text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<?xml", ignoreCase = true)) return true
+    // 部分 XML 接口省略声明，仅检查根标签，避免把包含同名元素的 HTML 当成 XML。
+    var start = if (text.startsWith('\uFEFF')) 1 else 0
+    while (start < text.length) {
+        while (start < text.length && text[start].isWhitespace()) start++
+        val end = when {
+            text.startsWith("<?", start) -> "?>"
+            text.startsWith("<!--", start) -> "-->"
+            text.startsWith("<!DOCTYPE", start, ignoreCase = true) -> {
+                var name = start + "<!DOCTYPE".length
+                while (name < text.length && text[name].isWhitespace()) name++
+                var endName = name
+                while (endName < text.length && text[endName] !in " \t\r\n>[") endName++
+                if (text.substring(name, endName).lowercase() !in XML_ROOT_NAMES) return false
+                // 交给 XML 解析器跳过 DTD；声明里可能含有内嵌的标签和引号。
+                val root = Jsoup.parse(text, "", org.jsoup.parser.Parser.xmlParser()).children().firstOrNull()
+                return root?.tagName()?.lowercase() in XML_ROOT_NAMES
+            }
+            else -> return XML_ROOT.matchesAt(text, start)
+        }
+        val close = text.indexOf(end, start)
+        if (close < 0) return false
+        start = close + end.length
+    }
+    return false
+}
+
+private val XML_ROOT_NAMES = setOf("rss", "feed", "rdf:rdf")
+private val XML_ROOT = Regex("<(?:rss|feed|rdf:RDF)(?=[\\s/>])", RegexOption.IGNORE_CASE)
 
 // ---- JSON 工具 ----
 
@@ -1220,7 +1270,21 @@ private fun toJsonElement(v: Any?): kotlinx.serialization.json.JsonElement = whe
 private val TEMPLATE_VAR = Regex("\\{\\{\\s*([^}|]+?)\\s*(?:\\|\\s*([^}]+?)\\s*)?\\}\\}")
 
 /** 模板变量是否为 JSONPath（{{$.book_id}}），需在当前页 JSON 上求值而非查 vars */
+/** Find the closing brace, including any braces in a JSONPath filter. */
+internal fun jsonBraceClose(text: String, start: Int): Int {
+    var depth = 0
+    for (index in start until text.length) {
+        when (text[index]) {
+            '{' -> depth++
+            '}' -> if (--depth == 0) return index
+        }
+    }
+    return -1
+}
+
 private val GET_VAR = Regex("@get:\\{([^}]+)\\}")
+internal fun storedVariableName(rule: String): String? =
+    GET_VAR.matchEntire(rule.trim())?.groupValues?.get(1)?.trim()
 
 internal fun isJsonPathVar(name: String): Boolean = name.startsWith("$.") || name.startsWith("$[")
 

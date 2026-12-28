@@ -1,17 +1,17 @@
 package com.radium.inkwell.core.source
 
+import com.radium.inkwell.core.util.awaitResponse
+import com.radium.inkwell.core.util.toHex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
-import kotlin.coroutines.resumeWithException
 import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Connection
@@ -32,7 +32,6 @@ import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
-import com.radium.inkwell.core.util.toHex
 
 /**
  * 抓取日志出口。core 是纯 JVM，碰不到 android.util.Log，由 app 注入（见 AppModules）。
@@ -51,7 +50,7 @@ fun interface SourceHttpLogger {
 
 /**
  * 阅读（Legado）的 `data:` 地址：不发请求，「响应体」是解码后字节的**十六进制**（AnalyzeUrl.getStrResponseAwait 就这么做），
- * 源里用 `java.hexDecodeToString(result)` 还原。订阅源常拿它当分类、当翻页参数：
+ * 源里用 `java.hexDecodeToString(result)` 还原。可用作分类或翻页参数：
  * `路线列表::data:;base64,MA==,{"type":0}`、`data:;base64,{{java.base64Encode("/zh/list/"+page)}},{"type":"x"}`。
  *
  * 从前当网址去请求，一律「非法 URL: data:;base64,…」。只认 base64 形式（Legado 同样只认它）；
@@ -72,7 +71,7 @@ internal fun dataUriPage(url: String): FetchedPage? {
 
 /**
  * 阅读自己用的请求头，不发给站点：`proxy` 是阅读给这个来源设的代理（AnalyzeUrl 把它拿走），我们不做代理。
- * 翻译类订阅源的 header 脚本一律带着 `'proxy': ''`，原样发出去，IEEE 的防火墙直接回「Request Rejected」。
+ * header 脚本里的 `'proxy': ''` 原样发出去，可能被站点拒绝。
  * 静态抓取在这里滤掉；交给 WebView 渲染的，引擎用 [withoutLegadoOnlyHeaders] 先滤
  */
 internal fun isLegadoOnlyHeader(name: String): Boolean = name.equals("proxy", ignoreCase = true)
@@ -185,7 +184,7 @@ class SourceHttpClient(
         })
         warming = pending
         try {
-            execute(call).close()
+            call.awaitResponse().close()
         } catch (_: IOException) {
             // 搜索仍按原路径独立发起。
         } finally {
@@ -288,6 +287,7 @@ class SourceHttpClient(
         followRedirects: Boolean = true,
         sourceId: String? = null,
         credentialHeaders: Set<String> = emptySet(),
+        requestBodyCharset: String? = charsetOverride,
         binaryScriptRequest: Boolean = false,
     ): FetchedPage {
         dataUriPage(url)?.let { return it }
@@ -301,10 +301,11 @@ class SourceHttpClient(
         var attempt = 0
         var disconnectRetried = false
         while (true) {
-            val request = buildRequest(httpUrl, method, body, headers, charsetOverride, sourceId, credentialHeaders)
+            val request = buildRequest(httpUrl, method, body, headers, requestBodyCharset, sourceId, credentialHeaders)
             val startNs = System.nanoTime()
             val response = try {
-                execute((if (followRedirects) session.client else session.noRedirect).newCall(request))
+                val http = if (followRedirects) session.client else session.noRedirect
+                http.newCall(request).awaitResponse()
             } catch (e: IOException) {
                 // 握手/发请求时被 RST（报错就是一句干巴巴的「Connection reset」）多半是瞬时的：
                 // 连接池里的旧连接被服务端单方面关了、移动网络切基站。再试一次就好，用户却得
@@ -334,7 +335,9 @@ class SourceHttpClient(
                     throw HttpStatusException(resp.code, url, resp.header("Retry-After"))
                 }
                 val bytes = try {
-                    withContext(Dispatchers.IO) { readBounded(resp, url) }
+                    val budget = coroutineContext[SourceFetchBudgetContext]?.budget?.maxBodyBytes
+                        ?: MAX_BODY_BYTES
+                    withContext(Dispatchers.IO) { readBounded(resp, url, budget) }
                 } catch (e: IOException) {
                     if (binaryScriptRequest) logger.log(true, "$method $logUrl → HTTP ${resp.code}，读响应体失败", null)
                     else logger.log(true, "$method $logUrl → HTTP ${resp.code}，读响应体失败: ${e.describe()}", e)
@@ -375,7 +378,7 @@ class SourceHttpClient(
         val request = buildRequest(httpUrl, "GET", null, headers, null, sourceId, credentialHeaders)
         val startNs = System.nanoTime()
         val response = try {
-            execute(clientSession(sourceId).client.newCall(request))
+            clientSession(sourceId).client.newCall(request).awaitResponse()
         } catch (e: IOException) {
             logger.log(true, "GET $url（图片）请求失败（${elapsedMs(startNs)}ms）: ${e.describe()}", e)
             throw e
@@ -391,31 +394,6 @@ class SourceHttpClient(
 
     /** 服务端回了错误码（不是超时、断网）：取图时据此决定要不要带 Referer 再试一次 */
     class HttpStatusException(val code: Int, url: String, val retryAfter: String? = null) : IOException("HTTP $code: $url")
-
-    /**
-     * 发请求，**取消立刻掐掉 Call**。
-     *
-     * 从前是 `withContext(IO) { call.execute() }` 配 `Job.invokeOnCompletion { call.cancel() }`。
-     * 那个回调只在 Job **完成**时触发，而被 `execute()` 阻塞着的协程在请求回来之前完成不了 ——
-     * 外层取消（翻页、退出、换源）传不进来，Call 要跑满 45 秒 callTimeout 才放线程。
-     * 书源脚本那条路更糟：EngineJsHttp 的 runBlocking 等的就是这里，整根 IO 线程跟着陪。
-     * 改成 enqueue + [suspendCancellableCoroutine]，取消走 `invokeOnCancellation`，是 cancelling
-     * 一进入就触发的那种；同时不再为「等响应」额外占一根 IO 线程。
-     */
-    private suspend fun execute(call: Call): Response =
-        suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    cont.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    // 恢复与取消撞车时把响应关掉，别让连接泄漏在池外
-                    cont.resume(response) { _, _, _ -> response.close() }
-                }
-            })
-        }
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000
 
@@ -531,8 +509,7 @@ class SourceHttpClient(
                 }
             }
         }
-        // 前 8KB 按 latin1 解码后嗅探：HTML 的 <meta charset=...>，以及 RSS/XML 的 <?xml encoding="…"?>
-        // （GBK/GB2312 的 RSS 源只在 prolog 里声明编码，不嗅 prolog 就整篇乱码）
+        // 前 8KB 按 latin1 解码后嗅探：HTML 的 <meta charset=...>，以及 XML 的 <?xml encoding="…"?>
         val head = String(bytes, 0, minOf(bytes.size, 8192), Charsets.ISO_8859_1)
         (META_CHARSET.find(head) ?: XML_ENCODING.find(head))?.groupValues?.get(1)?.let { name ->
             try {

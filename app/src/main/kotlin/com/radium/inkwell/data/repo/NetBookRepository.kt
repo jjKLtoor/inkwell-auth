@@ -1,13 +1,17 @@
 package com.radium.inkwell.data.repo
 
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.source.RemoteBookDetail
 import com.radium.inkwell.core.source.RemoteChapter
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SourceVariables
+import com.radium.inkwell.core.source.SourceTocLimits
+import com.radium.inkwell.core.source.SourceValidationLimits
 import com.radium.inkwell.core.source.bookNameAndAuthor
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
@@ -18,6 +22,7 @@ import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.core.util.htmlToPlainText
 import com.radium.inkwell.core.util.toHex
+import com.radium.inkwell.core.webdav.NativeReadingAnchor
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 
@@ -29,6 +34,7 @@ class NetBookRepository(
     private val engine: BookSourceEngine,
     private val cache: ChapterContentCache,
     private val readHealth: SourceReadHealth,
+    private val readNativeAnchor: suspend (BookEntity) -> NativeReadingAnchor? = { null },
 ) {
 
     /** 详情 + 目录。加书架/换源/预览页/书源测试全都走这里，避免各写一份兜底逻辑写出分歧 */
@@ -41,9 +47,28 @@ class NetBookRepository(
          */
         variables: Map<String, String> = emptyMap(),
         trackReadHealth: Boolean = true,
+        /** 批量校验使用较小的目录和响应预算，正常阅读保持完整目录行为。 */
+        validation: Boolean = false,
         /** 详情页拿到了、开始取目录时调一下。书源校验靠它分清坏在详情页还是目录 */
         onDetailFetched: () -> Unit = {},
     ): Pair<RemoteBookDetail, List<RemoteChapter>> {
+        val tocLimits: SourceTocLimits? = SourceValidationLimits.toc.takeIf { validation }
+        if (rule.nativeRevision != null) {
+            var stage = ReadStage.DETAIL
+            suspend fun load() = engine.getNativeDetailAndToc(
+                rule,
+                bookUrl,
+                onDetailFetched = {
+                    if (trackReadHealth) readHealth.record(rule, ReadStage.DETAIL, true)
+                    stage = ReadStage.TOC
+                    onDetailFetched()
+                },
+                tocLimits = tocLimits,
+            )
+            return if (trackReadHealth) {
+                readHealth.measure(rule, { stage }, usable = { it.second.isNotEmpty() }) { load() }
+            } else load()
+        }
         suspend fun detail() = engine.getDetail(rule, bookUrl, variables)
         val detail = if (trackReadHealth) readHealth.measure(rule, ReadStage.DETAIL) { detail() } else detail()
         onDetailFetched()
@@ -52,6 +77,7 @@ class NetBookRepository(
             bookUrl = bookUrl, bookTitle = detail.title, bookAuthor = detail.author.orEmpty(),
             // 详情页 @put 下的书号之类，目录接口地址要拼它（Legado 挂在 Book 上的那张变量表）
             variables = detail.variables,
+            tocLimits = tocLimits,
         )
         val toc = if (trackReadHealth) {
             readHealth.measure(rule, ReadStage.TOC, usable = List<RemoteChapter>::isNotEmpty) { toc() }
@@ -102,6 +128,7 @@ class NetBookRepository(
      * 所以按标题在那本书自己的目录里找回对应章；对不上就不动原进度。
      */
     suspend fun setReadPosition(bookId: String, chapterIndex: Int, chapterTitle: String) {
+        val readAt = ProgressWriteOrder.next(bookId)
         val chapters = chapterDao.getByBook(bookId)
         val index = chapters.firstOrNull { it.index == chapterIndex && it.title == chapterTitle }?.index
             ?: TitleMatch.alignChapter(
@@ -110,7 +137,12 @@ class NetBookRepository(
                 indexOf = { it.index },
             )?.index
             ?: return
-        bookDao.updateProgress(bookId, index, 0, System.currentTimeMillis())
+        if (!ProgressWriteOrder.isLatest(bookId, readAt)) return
+        val persisted = bookDao.getById(bookId) ?: return
+        if (!ProgressWriteOrder.isLatest(bookId, readAt)) return
+        val effectiveReadAt = ProgressWriteOrder.after(bookId, readAt, persisted.readAt, System.currentTimeMillis())
+        if (effectiveReadAt == Long.MIN_VALUE) return
+        bookDao.updateProgress(bookId, index, 0, effectiveReadAt)
     }
 
     private suspend fun persist(
@@ -124,18 +156,22 @@ class NetBookRepository(
         check(toc.isNotEmpty()) { "目录解析为空" }
         val bookId = netBookId(sourceId, bookUrl)
         val now = System.currentTimeMillis()
-        val existing = bookDao.getById(bookId)
-        val flags = resolveShelfFlags(
-            existingInShelf = existing?.inShelf,
-            existingDeleted = existing?.deleted,
-            requestedInShelf = inShelf,
-        )
-        val (readIndex, readOffset) = alignProgress(bookId, existing, toc)
-        val entities = buildToc(bookId, toc)
         // 书名作者以列表上的为准，详情页只补空缺：搜索 / 发现页认「已加入」按的是列表上那一对，见 bookNameAndAuthor
         val (title, author) = bookNameAndAuthor(detail, fallback)
         // 书行与目录一起落库：中途被杀不会留下「有书行没目录」的半成品
-        db.withWriteTransaction {
+        withTocTransaction(bookId, toc) { entities ->
+            val existing = bookDao.getById(bookId)
+            val flags = resolveShelfFlags(
+                existingInShelf = existing?.inShelf,
+                existingDeleted = existing?.deleted,
+                requestedInShelf = inShelf,
+            )
+            val previous = existing?.takeUnless { it.deleted }
+            val sameBinding = previous?.takeIf { it.sourceId == sourceId && it.bookUrl == bookUrl }
+            val anchored = sameBinding?.takeIf { it.nativeChapterUrl != null }
+            val (readIndex, readOffset) = anchored?.let { it.readChapterIndex to it.readCharOffset }
+                ?: alignProgress(bookId, previous, toc)
+            val pendingRepair = sameBinding != null && sameBinding.tocUrl == null && sourceId.startsWith(NATIVE_SOURCE_ID_PREFIX)
             bookDao.upsert(
                 BookEntity(
                     id = bookId,
@@ -143,15 +179,19 @@ class NetBookRepository(
                     title = title,
                     author = author,
                     coverPath = detail.coverUrl ?: fallback?.coverUrl,
+                    customCoverPath = existing?.customCoverPath?.takeUnless { existing.deleted },
+                    customTitle = existing?.customTitle?.takeUnless { existing.deleted },
                     intro = (detail.intro ?: fallback?.intro)?.htmlToPlainText(),
                     sourceId = sourceId,
                     bookUrl = bookUrl,
-                    tocUrl = detail.tocUrl.ifBlank { bookUrl },
+                    tocUrl = if (pendingRepair) null else detail.tocUrl.ifBlank { bookUrl },
                     latestChapterTitle = toc.lastOrNull()?.title,
                     totalChapters = toc.size,
                     readChapterIndex = readIndex,
                     readCharOffset = readOffset,
-                    readAt = existing?.readAt ?: 0,
+                    readAt = previous?.readAt ?: 0,
+                    nativeChapterUrl = anchored?.nativeChapterUrl,
+                    nativeTextHash = anchored?.nativeTextHash,
                     addedAt = existing?.addedAt ?: now,
                     // 只有在架/墓碑状态真变了（新加、删过又加回来）才算一次用户修改、盖新时间戳。
                     // 已在架的书再从预览进一次也盖 now 的话，这一行就会带着本机的旧分组/隐藏
@@ -180,15 +220,35 @@ class NetBookRepository(
     }
 
     /** 刷新目录（追更）。返回**新增的章节数**（0 = 已经是最新的） */
-    suspend fun refreshToc(book: BookEntity, rule: BookSourceRule): Result<Int> = try {
-        val toc = engine.getToc(
-            rule, book.tocUrl ?: book.bookUrl ?: error("缺少目录地址"),
-            bookUrl = book.bookUrl.orEmpty(),
+    suspend fun refreshToc(
+        book: BookEntity,
+        rule: BookSourceRule,
+        syncedAnchor: NativeReadingAnchor? = null,
+    ): Result<Int> = try {
+        val detailUrl = book.bookUrl
+        val repair = if ((rule.nativeRevision != null || book.pendingChapterTitle != null) && book.tocUrl == null) {
+            detailUrl?.let { fetchDetailAndToc(rule, it) }
+        } else null
+
+        // 「阅读」备份即使有目录地址，也没带回详情规则 @put / java.put 的书级变量。
+        // 首次取目录前补齐，空章名也表示待迁入。仅目录来源直接用备份地址。
+        val restoringImport = book.pendingChapterTitle != null && book.tocUrl != null && rule.nativeRevision == null
+        val importedDetail = if (restoringImport && rule.ruleBookInfo != null && !detailUrl.isNullOrBlank()) {
+            optionalFetch { engine.getDetail(rule, detailUrl, SourceVariables.decode(book.variable)) }
+        } else null
+        suspend fun loadToc(url: String) = engine.getToc(
+            rule, url,
+            bookUrl = detailUrl.orEmpty(),
             bookTitle = book.title,
             bookAuthor = book.author.orEmpty(),
-            // 加书架时随书存下的详情页变量：追更不重抓详情，不交回去目录规则的 @get 就全是空串
-            variables = SourceVariables.decode(book.variable),
+            variables = importedDetail?.variables ?: SourceVariables.decode(book.variable),
         )
+        // 未命中目录规则时引擎会回填详情页本身。只有明确给出的新地址能取到目录时才替换备份地址。
+        val newUrl = importedDetail?.tocUrl?.takeIf {
+            !rule.ruleBookInfo?.tocUrl.isNullOrBlank() && it.isNotBlank() && it != detailUrl && it != book.tocUrl
+        }
+        val newToc = newUrl?.let { optionalFetch { loadToc(it) }?.takeIf(List<RemoteChapter>::isNotEmpty) }
+        val toc = repair?.second ?: newToc ?: loadToc(book.tocUrl ?: detailUrl ?: error("缺少目录地址"))
         check(toc.isNotEmpty()) { "目录解析为空" }
 
         // 旧版 WebDAV 根本不带封面，同步下来的网络书 coverPath 一直是 null；
@@ -197,23 +257,15 @@ class NetBookRepository(
         // 详情失败不影响追更本身（封面可有可无，目录才是这次要的）。
         // 这一趟也是网络往返，所以必须放在下面「重读最新行」**之前** —— 放在之后，
         // 这几秒里用户删书/隐藏/改分组/读了几页，都会被随后的整行 copy 抹回去（删掉的书复活）。
-        val detailUrl = book.bookUrl
-        val detail = if (book.coverPath.isNullOrBlank() && !detailUrl.isNullOrBlank()) {
-            try {
-                engine.getDetail(rule, detailUrl)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
+        val detail = when {
+            repair != null -> repair.first
+            restoringImport -> importedDetail
+            book.coverPath.isNullOrBlank() && !detailUrl.isNullOrBlank() -> optionalFetch { engine.getDetail(rule, detailUrl) }
+            else -> null
         }
         // 逐章查缓存是文件 IO，算好了再进事务
-        val entities = buildToc(book.id, toc)
-
         var added = 0
-        db.withWriteTransaction {
+        withTocTransaction(book.id, toc, keepCache = repair == null) { entities ->
             // 网络往返可能长达数分钟，其间用户可能已经进书读了几页、删了书、改了分组。
             // 用传入的旧快照整行 copy 会把这些变化抹掉 —— 所有网络都走完之后、在写事务里重读一次为准。
             val fresh = bookDao.getById(book.id)
@@ -225,17 +277,42 @@ class NetBookRepository(
             if (fresh == null || fresh.deleted || fresh.removedFromShelf ||
                 fresh.sourceId != book.sourceId || fresh.bookUrl != book.bookUrl || fresh.tocUrl != book.tocUrl
             ) {
-                return@withWriteTransaction
+                return@withTocTransaction
+            }
+            if (rule.nativeRevision != null) {
+                val latest = db.bookSourceDao().getById(rule.id)
+                check(latest != null && !latest.deleted && BookSourceRule.fromJson(latest.json).toJson() == rule.toJson()) {
+                    "来源规则已变化，请重新刷新目录"
+                }
             }
             // 追更同样要对齐进度：站点在前面插入公告章/防盗章后目录整体后移，沿用旧序号会直接跳章
             // （从前只有换源做了对齐，追更没做）。对齐要读旧目录，必须在 replaceToc 之前
-            val (readIndex, readOffset) = alignProgress(fresh.id, fresh, toc)
-            added = (toc.size - fresh.totalChapters).coerceAtLeast(0)
+            // 旧版本的锚点在同步文件里。仅当重排将改变原位置时读取它，避免追更逐本解析备份。
+            val originalPosition = fresh.readChapterIndex to fresh.readCharOffset
+            val aligned = if (fresh.nativeChapterUrl != null) originalPosition
+                else alignProgress(fresh.id, fresh, toc, preferUrl = repair != null)
+            val legacyAnchor = if (fresh.nativeChapterUrl == null && rule.nativeRevision != null &&
+                fresh.readAt > 0 && aligned != originalPosition) {
+                syncedAnchor?.takeIf { fresh.readAt == book.readAt &&
+                    fresh.readChapterIndex == book.readChapterIndex && fresh.readCharOffset == book.readCharOffset
+                } ?: readNativeAnchor(fresh)
+            } else null
+            val (readIndex, readOffset) = if (legacyAnchor != null) originalPosition else aligned
+            added = if (fresh.pendingChapterTitle != null) 0 else (toc.size - fresh.totalChapters).coerceAtLeast(0)
             val refreshed = fresh.copy(
+                pendingChapterTitle = null,
+                tocUrl = when {
+                    repair != null -> repair.first.tocUrl.ifBlank { detailUrl.orEmpty() }
+                    newToc != null -> newUrl
+                    else -> fresh.tocUrl
+                },
+                variable = (repair?.first ?: importedDetail)?.let { SourceVariables.encode(it.variables) } ?: fresh.variable,
                 totalChapters = toc.size,
                 latestChapterTitle = toc.lastOrNull()?.title,
                 readChapterIndex = readIndex,
                 readCharOffset = readOffset,
+                nativeChapterUrl = fresh.nativeChapterUrl ?: legacyAnchor?.chapterUrl,
+                nativeTextHash = fresh.nativeTextHash ?: legacyAnchor?.textHash,
                 coverPath = fresh.coverPath.takeUnless { it.isNullOrBlank() } ?: detail?.coverUrl ?: fresh.coverPath,
                 intro = fresh.intro.takeUnless { it.isNullOrBlank() }
                     ?: detail?.intro?.htmlToPlainText()
@@ -254,6 +331,8 @@ class NetBookRepository(
             // 同步时把对方的修改盖回去 —— 删掉的书复活、隐藏的书冒回书架。连载中的书几乎必踩。
             // 章数不靠它同步（合并取大），封面走「谁有算谁的」，都不需要这个时间戳背书。
             if (refreshed != fresh) bookDao.update(refreshed)
+            // 只由通过绑定和规则校验的刷新清缓存。提交新目录前递增缓存代次，作废旧规则的在途写入。
+            if (repair != null) withContext(Dispatchers.IO) { cache.clear(book.id) }
         }
         Result.success(added)
     } catch (e: CancellationException) {
@@ -262,19 +341,39 @@ class NetBookRepository(
         Result.failure(e)
     }
 
-    /**
-     * 目录条目（含 isCached 判定）。isCached 按章节 URL 而非序号：目录变动后序号会错位，缓存得跟着章节走。
-     * cache.has 会做文件 stat，**在事务外**先算好，别把一堆磁盘 IO 圈进 DB 事务里拉长锁。
-     */
-    /** 逐章 stat 缓存文件、外加一次目录清理：几千章就是几千次文件 IO，书架/阅读页/预览都在主线程上调 */
-    private suspend fun buildToc(bookId: String, toc: List<RemoteChapter>): List<ChapterEntity> =
-        withContext(Dispatchers.IO) { buildTocOnIo(bookId, toc) }
+    /** 请求失败还有备用地址或可缺省字段，取消则立即结束整趟刷新。 */
+    private suspend fun <T> optionalFetch(fetch: suspend () -> T): T? = try {
+        fetch()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
-    private fun buildTocOnIo(bookId: String, toc: List<RemoteChapter>): List<ChapterEntity> {
-        cache.purgeLegacy(bookId)
+    /** 先按 URL 读取缓存快照，再进 Room 事务。与清理互斥，避免追更写回过期的 isCached。 */
+    private suspend fun withTocTransaction(
+        bookId: String,
+        toc: List<RemoteChapter>,
+        keepCache: Boolean = true,
+        write: suspend (List<ChapterEntity>) -> Unit,
+    ) = cache.maintenance.withLock {
+        val entities = buildToc(bookId, toc, keepCache)
+        db.withWriteTransaction { write(entities) }
+    }
+
+    private suspend fun buildToc(
+        bookId: String,
+        toc: List<RemoteChapter>,
+        keepCache: Boolean = true,
+    ): List<ChapterEntity> = withContext(Dispatchers.IO) {
         // 目录只列一次，别逐章 stat（见 ChapterContentCache.cachedChecker）
-        val isCached = cache.cachedChecker(bookId)
-        return toc.map {
+        val isCached = if (keepCache) {
+            cache.purgeLegacy(bookId)
+            cache.cachedChecker(bookId)
+        } else {
+            { _: String -> false }
+        }
+        toc.map {
             ChapterEntity(
                 bookId, it.index, it.title,
                 url = it.url,
@@ -304,11 +403,16 @@ class NetBookRepository(
         bookId: String,
         book: BookEntity?,
         toc: List<RemoteChapter>,
+        preferUrl: Boolean = false,
     ): Pair<Int, Int> {
         if (book == null) return 0 to 0
+        val oldChapter = chapterDao.get(bookId, book.readChapterIndex)
+        if (preferUrl && oldChapter?.url != null) {
+            toc.firstOrNull { it.url == oldChapter.url }?.let { return it.index to book.readCharOffset }
+        }
         // 本机没有这一章的目录行（同步来的书目录不进备份，或进度来自追更更快的另一台设备）：
         // 没有旧标题可比，也就没有「目录错位」的证据，偏移照旧信任；只有序号被夹取时才作废。
-        val oldTitle = chapterDao.get(bookId, book.readChapterIndex)?.title
+        val oldTitle = oldChapter?.title ?: book.pendingChapterTitle?.takeIf { it.isNotBlank() }
             ?: return book.readChapterIndex.coerceIn(0, toc.lastIndex).let { index ->
                 index to if (index == book.readChapterIndex) book.readCharOffset else 0
             }
@@ -344,18 +448,22 @@ class NetBookRepository(
          */
         alignFrom: ReadAnchor? = null,
     ): Result<Unit> = try {
+        val newNative = newRule.nativeRevision != null
+        require((book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true) == newNative) {
+            "当前书籍不能跨原生与 Legado 来源换源"
+        }
         val (detail, toc) = fetchDetailAndToc(newRule, newResult.bookUrl, newResult.variables)
         check(toc.isNotEmpty()) { "新来源目录为空" }
 
         withContext(Dispatchers.IO) { cache.clear(book.id) } // 旧源的正文缓存整本作废（成千个文件）
-        val entities = buildToc(book.id, toc)
-        db.withWriteTransaction {
+        withTocTransaction(book.id, toc) { entities ->
             // 网络往返期间用户可能已翻了很多页，进度早不是传入快照那一刻的了。在写事务里重读最新行，
             // 既让 alignProgress 按**当前**章节标题对齐（否则换源后跳回进书时的章节），
             // 也避免整行 copy 把 readAt/红点/分组等抹回旧值。从前是在清缓存、算目录**之前**读的 ——
             // 那两步是成千次文件 IO，期间落库的进度/同步照样会被盖掉。
             // 行没了（试读在这期间被丢弃）就别写：给不存在的书写一套目录只会留下孤儿行。
             val fresh = bookDao.getById(book.id) ?: error("这本书已不在库里")
+            check((fresh.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true) == newNative)
             val (newIndex, newOffset) = restore
                 ?.let { it.chapterIndex.coerceIn(0, toc.lastIndex) to it.charOffset }
                 ?: alignProgress(
@@ -377,6 +485,9 @@ class NetBookRepository(
                     latestChapterTitle = toc.lastOrNull()?.title,
                     readChapterIndex = newIndex,
                     readCharOffset = newOffset,
+                    pendingChapterTitle = null,
+                    nativeChapterUrl = null,
+                    nativeTextHash = null,
                     // 章号只在它所属的那个源里有意义：换源把进度换算进了新目录的坐标系，这本身就是一次
                     // 进度变动，readAt 必须跟着盖新。从前不盖：另一台设备同步时，书源按 updatedAt 取了这边的
                     // 新源，进度却因 readAt 打平留在它自己那份**旧源**的章号上 —— 新源前面多几章公告，
@@ -397,9 +508,10 @@ class NetBookRepository(
     /** 阅读位置的真身：第几章 + 章内第几个字 */
     data class ReadAnchor(val chapterIndex: Int, val charOffset: Int)
 
-    private fun netBookId(sourceId: String, bookUrl: String): String =
-        MessageDigest.getInstance("MD5").digest("$sourceId|$bookUrl".toByteArray()).toHex()
 }
+
+internal fun netBookId(sourceId: String, bookUrl: String): String =
+    MessageDigest.getInstance("MD5").digest("$sourceId|$bookUrl".toByteArray()).toHex()
 
 /** 试读入库 vs 正式加架时，inShelf / deleted 怎么落。 */
 data class ShelfFlags(val inShelf: Boolean, val deleted: Boolean)

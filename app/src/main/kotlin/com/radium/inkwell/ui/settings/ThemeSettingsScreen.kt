@@ -1,71 +1,75 @@
 package com.radium.inkwell.ui.settings
 
-import com.radium.inkwell.ui.components.SwatchChoice
-import com.radium.inkwell.ui.components.horizontalOnly
-import com.radium.inkwell.ui.components.pageScroll
-import com.radium.inkwell.ui.components.SettingGroup
-import com.radium.inkwell.ui.components.SettingBlock
-import com.radium.inkwell.ui.components.SegmentedChoice
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import com.radium.inkwell.ui.components.AppSlider
-import com.radium.inkwell.ui.components.AppTopBar
-import com.radium.inkwell.ui.components.rememberAppTopBarScroll
-import com.radium.inkwell.ui.components.topBarScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import com.radium.inkwell.ui.components.Dimens
-import com.radium.inkwell.ui.components.SectionHeader
-import com.radium.inkwell.ui.components.settingsCardColor
-import com.radium.inkwell.ui.components.settingsPageColor
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
+import com.radium.inkwell.ui.components.AppSlider
+import com.radium.inkwell.ui.components.AppSurface
+import com.radium.inkwell.ui.components.AppTopBar
+import com.radium.inkwell.ui.components.ColorSwatchChoice
+import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.ReadingProgressMeter
+import com.radium.inkwell.ui.components.SectionHeader
+import com.radium.inkwell.ui.components.SegmentedChoice
+import com.radium.inkwell.ui.components.SettingBlock
+import com.radium.inkwell.ui.components.SettingGroup
+import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.rememberAppTopBarScroll
+import com.radium.inkwell.ui.components.settingsCardColor
+import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.components.topBarScroll
+import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
 import com.radium.inkwell.ui.theme.ThemeConfig
 import com.radium.inkwell.ui.theme.ThemeMode
 import com.radium.inkwell.ui.theme.ThemePreset
 import com.radium.inkwell.ui.theme.hsvToColor
+import com.radium.inkwell.ui.theme.rememberWallpaperColors
 import com.radium.inkwell.ui.theme.toArgbLong
 import com.radium.inkwell.ui.theme.toHsv
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import com.radium.inkwell.ui.theme.AppShapes
-import com.radium.inkwell.ui.components.AppScaffold
-import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.squircle.squircleBorder
+import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.ThemeController
-import com.radium.inkwell.ui.components.AppSurface
 
 @Composable
 fun ThemeSettingsScreen(onBack: () -> Unit) {
@@ -78,31 +82,26 @@ fun ThemeSettingsScreen(onBack: () -> Unit) {
         scope.launch { prefs.setThemeConfig(new) }
     }
 
-    // 「跟随壁纸」色块按系统此刻给的那套画：底色 + 强调色，跟别的预设同一种预览。
-    // 与 rememberResolvedScheme 同一个来源（Miuix ThemeController 的 Monet 模式、不给 keyColor），
-    // 色块和选中后整个 App 换上的颜色才是同一套
-    val wallpaperLightController = remember { ThemeController(ColorSchemeMode.MonetLight) }
-    val wallpaperDarkController = remember { ThemeController(ColorSchemeMode.MonetDark) }
-    val wallpaperLight = wallpaperLightController.currentColors()
-    val wallpaperDark = wallpaperDarkController.currentColors()
-
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
+    val scroll = rememberScrollState()
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
-        containerColor = pageColor,
         topBar = { AppTopBar("主题外观", topBarScroll, onBack = onBack, containerColor = pageColor) },
+        containerColor = pageColor,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
-                // 顶栏、导航栏的高度都垫在滚动内容首尾：内容能滚到玻璃顶栏和手势条下面（见 AppScaffold）
                 .padding(padding.horizontalOnly())
                 .pageScroll()
-                .verticalScroll(rememberScrollState(), overscrollEffect = null)
-                .padding(top = padding.calculateTopPadding() + Dimens.gapS, bottom = padding.calculateBottomPadding()),
+                .verticalScroll(scroll, overscrollEffect = null)
+                .padding(
+                    top = padding.calculateTopPadding() + Dimens.gapS,
+                    bottom = padding.calculateBottomPadding() + Dimens.gapXXL,
+                ),
         ) {
-            // 与别的设置页同一副骨架：分组标题 + 卡片。从前整页内缩 20dp、chip 和色板直接铺在灰底上
             SectionHeader("模式")
             SettingGroup {
                 SettingBlock {
@@ -114,100 +113,93 @@ fun ThemeSettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            SectionHeader("日间主题")
-            ThemeCard {
-                PresetRow(
-                    presets = AppThemes.lightPresets,
-                    wallpaper = wallpaperLight.background to wallpaperLight.primary,
-                    selectedId = config.lightPreset,
-                    customAccent = Color(config.customLightSeed),
-                    customBg = Color(config.customLightBg),
-                    onSelect = { update(config.copy(lightPreset = it)) },
-                )
-                if (config.lightPreset == AppThemes.CUSTOM) {
-                    CustomThemeEditor(
-                        dark = false,
-                        seed = Color(config.customLightSeed),
-                        background = Color(config.customLightBg),
-                        onChange = { seed, bg ->
-                            update(
-                                config.copy(
-                                    customLightSeed = seed.toArgbLong(),
-                                    customLightBg = bg.toArgbLong(),
-                                )
-                            )
-                        },
-                    )
-                } else {
-                    // 选中谁就预览谁：色板只有「底色 + 强调色」两个点，
-                    // 暖纸 / 净白 / 青竹的实际差别要到卡片、选中行才看得出来
-                    SchemePreview(
-                        scheme = presetScheme(config.lightPreset, AppThemes.lightPresets, wallpaperLight),
-                        modifier = Modifier.padding(
-                            start = Dimens.listHorizontal,
-                            end = Dimens.listHorizontal,
-                            top = Dimens.gapM,
-                        ),
-                    )
-                }
-            }
+            ThemePresetSection(
+                title = "日间主题",
+                dark = false,
+                presets = AppThemes.lightPresets,
+                selectedId = config.lightPreset,
+                customAccent = Color(config.customLightSeed),
+                customBackground = Color(config.customLightBg),
+                onSelect = { update(config.copy(lightPreset = it)) },
+                onCustomChange = { seed, background ->
+                    update(config.copy(customLightSeed = seed.toArgbLong(), customLightBg = background.toArgbLong()))
+                },
+            )
 
-            SectionHeader("夜间主题")
-            ThemeCard {
-                PresetRow(
-                    presets = AppThemes.darkPresets,
-                    wallpaper = wallpaperDark.background to wallpaperDark.primary,
-                    selectedId = config.darkPreset,
-                    customAccent = Color(config.customDarkSeed),
-                    customBg = Color(config.customDarkBg),
-                    onSelect = { update(config.copy(darkPreset = it)) },
-                )
-                if (config.darkPreset == AppThemes.CUSTOM) {
-                    CustomThemeEditor(
-                        dark = true,
-                        seed = Color(config.customDarkSeed),
-                        background = Color(config.customDarkBg),
-                        onChange = { seed, bg ->
-                            update(
-                                config.copy(
-                                    customDarkSeed = seed.toArgbLong(),
-                                    customDarkBg = bg.toArgbLong(),
-                                )
-                            )
-                        },
-                    )
-                } else {
-                    SchemePreview(
-                        scheme = presetScheme(config.darkPreset, AppThemes.darkPresets, wallpaperDark),
-                        modifier = Modifier.padding(
-                            start = Dimens.listHorizontal,
-                            end = Dimens.listHorizontal,
-                            top = Dimens.gapM,
-                        ),
-                    )
-                }
-            }
-
-            Box(Modifier.height(Dimens.gapXXL))
+            ThemePresetSection(
+                title = "夜间主题",
+                dark = true,
+                presets = AppThemes.darkPresets,
+                selectedId = config.darkPreset,
+                customAccent = Color(config.customDarkSeed),
+                customBackground = Color(config.customDarkBg),
+                onSelect = { update(config.copy(darkPreset = it)) },
+                onCustomChange = { seed, background ->
+                    update(config.copy(customDarkSeed = seed.toArgbLong(), customDarkBg = background.toArgbLong()))
+                },
+            )
         }
     }
 }
 
-/**
- * 日间 / 夜间主题那张卡：上面一排色板（横滚到卡的边缘，见 [PresetRow]），选中预设时下面展示
- * 那套配色的 [SchemePreview]，选中自定义时换成展开的编辑器（编辑器自带预览）。
- */
 @Composable
-private fun ThemeCard(content: @Composable () -> Unit) {
+private fun ThemePresetSection(
+    title: String,
+    dark: Boolean,
+    presets: List<ThemePreset>,
+    selectedId: String,
+    customAccent: Color,
+    customBackground: Color,
+    onSelect: (String) -> Unit,
+    onCustomChange: (Color, Color) -> Unit,
+) {
+    // Android 12 起可直接用系统色阶画两色样本。选中壁纸后再用全局主题同源的 Monet 配色画完整预览。
+    val wallpaper = if (selectedId == AppThemes.DYNAMIC || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        rememberWallpaperColors(dark)
+    } else {
+        null
+    }
+    val wallpaperSwatch = if (wallpaper != null) {
+        wallpaper.background to wallpaper.primary
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dark) {
+        colorResource(android.R.color.system_neutral1_900) to colorResource(android.R.color.system_accent1_200)
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        colorResource(android.R.color.system_neutral1_10) to colorResource(android.R.color.system_accent1_600)
+    } else {
+        customBackground to customAccent
+    }
+
+    SectionHeader(title)
     SettingGroup {
-        Column(Modifier.padding(vertical = Dimens.gapM)) { content() }
+        Column(Modifier.padding(vertical = Dimens.gapM)) {
+            PresetRow(
+                presets = presets,
+                wallpaper = wallpaperSwatch,
+                selectedId = selectedId,
+                customAccent = customAccent,
+                customBg = customBackground,
+                onSelect = onSelect,
+            )
+            if (selectedId == AppThemes.CUSTOM) {
+                CustomThemeEditor(dark, customAccent, customBackground, onCustomChange)
+            } else {
+                val scheme = if (selectedId == AppThemes.DYNAMIC && wallpaper != null) {
+                    wallpaper
+                } else {
+                    (presets.firstOrNull { it.id == selectedId } ?: presets.first()).scheme
+                }
+                SchemePreview(
+                    scheme = scheme,
+                    modifier = Modifier.padding(
+                        start = Dimens.listHorizontal,
+                        end = Dimens.listHorizontal,
+                        top = Dimens.gapM,
+                    ),
+                )
+            }
+        }
     }
 }
-
-/** 选中预设的整套配色（预览用）。CUSTOM 的预览跟滑块走，在 [CustomThemeEditor] 里，不经过这里 */
-private fun presetScheme(presetId: String, presets: List<ThemePreset>, wallpaper: Colors): Colors =
-    if (presetId == AppThemes.DYNAMIC) wallpaper
-    else presets.firstOrNull { it.id == presetId }?.scheme ?: presets.first().scheme
 
 /**
  * 「跟随壁纸」+ 预设色板行 + 「自定义」入口。
@@ -233,83 +225,61 @@ private fun PresetRow(
         withFrameNanos { }
         selectedRequester.bringIntoView()
     }
-    Box {
-        Row(
-            Modifier
-                .horizontalScroll(scroll)
-                // 内缩放在滚动内容里：色板随内容滚到卡片边缘，而不是在内缩线上被截断
-                .padding(horizontal = Dimens.listHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
-        ) {
-            val bring = { id: String ->
-                if (selectedId == id) Modifier.bringIntoViewRequester(selectedRequester) else Modifier
+    // 两侧渐隐只需覆盖色板边缘。在绘制阶段读滚动边界，不为显隐重新布局整行。
+    val fade = settingsCardColor()
+    Row(
+        Modifier
+            .drawWithCache {
+                val width = Dimens.gapXL.toPx().coerceAtMost(size.width / 2f)
+                val strip = Size(width, size.height)
+                val right = Offset(size.width - width, 0f)
+                val clear = fade.copy(alpha = 0f)
+                val leftFade = Brush.horizontalGradient(listOf(fade, clear), endX = width)
+                val rightFade = Brush.horizontalGradient(listOf(clear, fade), startX = right.x, endX = size.width)
+                val rtl = layoutDirection == LayoutDirection.Rtl
+                onDrawWithContent {
+                    drawContent()
+                    val showLeft = if (rtl) scroll.canScrollForward else scroll.canScrollBackward
+                    val showRight = if (rtl) scroll.canScrollBackward else scroll.canScrollForward
+                    if (showLeft) drawRect(leftFade, size = strip)
+                    if (showRight) drawRect(rightFade, right, strip)
+                }
             }
-            ThemeSwatch(
-                bg = wallpaper.first,
-                accent = wallpaper.second,
-                label = "跟随壁纸",
-                selected = selectedId == AppThemes.DYNAMIC,
-                onClick = { onSelect(AppThemes.DYNAMIC) },
-                modifier = bring(AppThemes.DYNAMIC),
-            )
-            presets.forEach { preset ->
-                ThemeSwatch(
-                    bg = preset.previewBg,
-                    accent = preset.previewAccent,
-                    label = preset.label,
-                    selected = selectedId == preset.id,
-                    onClick = { onSelect(preset.id) },
-                    modifier = bring(preset.id),
-                )
-            }
-            ThemeSwatch(
-                bg = customBg,
-                accent = customAccent,
-                label = "自定义",
-                selected = selectedId == AppThemes.CUSTOM,
-                onClick = { onSelect(AppThemes.CUSTOM) },
-                modifier = bring(AppThemes.CUSTOM),
+            .horizontalScroll(scroll)
+            .selectableGroup()
+            // 内缩放在滚动内容里：色板随内容滚到卡片边缘，而不是在内缩线上被截断
+            .padding(horizontal = Dimens.listHorizontal),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+    ) {
+        val bring = { id: String ->
+            if (selectedId == id) Modifier.bringIntoViewRequester(selectedRequester) else Modifier
+        }
+        ColorSwatchChoice(
+            bg = wallpaper.first,
+            accent = wallpaper.second,
+            label = "跟随壁纸",
+            selected = selectedId == AppThemes.DYNAMIC,
+            onClick = { onSelect(AppThemes.DYNAMIC) },
+            modifier = bring(AppThemes.DYNAMIC),
+        )
+        presets.forEach { preset ->
+            ColorSwatchChoice(
+                bg = preset.previewBg,
+                accent = preset.previewAccent,
+                label = preset.label,
+                selected = selectedId == preset.id,
+                onClick = { onSelect(preset.id) },
+                modifier = bring(preset.id),
             )
         }
-        // 有余量的那一侧压一道渐隐（与卡片同色）：被截断的色板是「右边还有」的提示，
-        // 渐隐让它读作内容延伸而不是渲染坏了；滚到底后渐隐换到左边
-        val fade = settingsCardColor()
-        val showStart by remember { derivedStateOf { scroll.value > 0 } }
-        val showEnd by remember { derivedStateOf { scroll.value < scroll.maxValue } }
-        if (showStart) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .width(Dimens.gapXL)
-                    .fillMaxHeight()
-                    .background(Brush.horizontalGradient(listOf(fade, Color.Transparent))),
-            )
-        }
-        if (showEnd) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(Dimens.gapXL)
-                    .fillMaxHeight()
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, fade))),
-            )
-        }
-    }
-}
-
-/** 主题色板：预设的背景色铺满圆，中间一个强调色的点。选中态、按压、读屏都在 [SwatchChoice] 里 */
-@Composable
-private fun ThemeSwatch(
-    bg: Color,
-    accent: Color,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    SwatchChoice(label = label, selected = selected, onClick = onClick, modifier = modifier) {
-        Box(Modifier.matchParentSize().background(bg))
-        Box(Modifier.size(Dimens.iconSm).background(accent, CircleShape))
+        ColorSwatchChoice(
+            bg = customBg,
+            accent = customAccent,
+            label = "自定义",
+            selected = selectedId == AppThemes.CUSTOM,
+            onClick = { onSelect(AppThemes.CUSTOM) },
+            modifier = bring(AppThemes.CUSTOM),
+        )
     }
 }
 
@@ -321,94 +291,74 @@ private fun ThemeSwatch(
  */
 @Composable
 private fun SchemePreview(scheme: Colors, modifier: Modifier = Modifier) {
-    AppSurface(
-        cornerRadius = AppShapes.radiusMedium,
-        modifier = modifier.fillMaxWidth(),
-        color = scheme.surface,
-        borderColor = MiuixTheme.colorScheme.dividerLine,
+    val radius = AppShapes.radiusMedium
+    val textStyles = MiuixTheme.textStyles
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clearAndSetSemantics { contentDescription = "主题效果预览，示例书籍和阅读进度" }
+            .squircleSurface(scheme.surface, radius)
+            .squircleBorder(Dimens.strokeThin, MiuixTheme.colorScheme.dividerLine, radius)
+            .padding(Dimens.gapM),
     ) {
-        Column(Modifier.padding(Dimens.gapM)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "预览标题",
-                        style = MiuixTheme.textStyles.headline2,
-                        fontWeight = FontWeight.Medium,
-                        color = scheme.onSurface,
-                    )
-                    Text(
-                        "正文文字效果",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = scheme.onSurfaceVariantSummary,
-                    )
-                }
-                Surface(
-                    shape = AppShapes.small,
-                    color = scheme.primary,
-                ) {
-                    Text(
-                        "按钮",
-                        Modifier.padding(
-                            horizontal = Dimens.gapM,
-                            vertical = Dimens.gapXS,
-                        ),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = scheme.onPrimary,
-                    )
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "小院记",
+                    style = textStyles.headline2,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    "阅读预览 · 已读 38%",
+                    style = textStyles.footnote1,
+                    color = scheme.onSurfaceVariantSummary,
+                )
             }
-            AppSurface(
-                cornerRadius = AppShapes.radiusMedium,
-                modifier = Modifier
+            Text(
+                "继续阅读",
+                Modifier
+                    .background(scheme.primary, AppShapes.small)
+                    .padding(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
+                style = textStyles.footnote1,
+                color = scheme.onPrimary,
+            )
+        }
+        ReadingProgressMeter(
+            progress = 0.38f,
+            color = scheme.primary,
+            trackColor = scheme.surfaceContainerHighest,
+            modifier = Modifier.padding(top = Dimens.gapM),
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = Dimens.gapM)
+                .squircleSurface(scheme.surfaceContainer, radius)
+                .padding(Dimens.gapXS),
+        ) {
+            Text(
+                "第 5 章　檐下",
+                Modifier.padding(horizontal = Dimens.gapM, vertical = Dimens.listVertical),
+                style = textStyles.body2,
+                color = scheme.onSurfaceContainer,
+            )
+            Row(
+                Modifier
                     .fillMaxWidth()
-                    .padding(top = Dimens.gapS),
-                color = scheme.surfaceContainer,
-            ) {
-                Row(
-                    Modifier.padding(
-                        horizontal = Dimens.gapM,
-                        vertical = Dimens.listVertical,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(width = Dimens.coverThumbWidth, height = Dimens.coverThumbHeight)
-                            .background(
-                                scheme.tertiaryContainer,
-                                AppShapes.small,
-                            ),
-                    )
-                    Column(Modifier.padding(start = Dimens.gapM).weight(1f)) {
-                        Text(
-                            "列表行标题",
-                            style = MiuixTheme.textStyles.body1,
-                            color = scheme.onSurfaceContainer,
-                            maxLines = 1,
-                        )
-                        Text(
-                            "容器色与正文对比",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = scheme.onSurfaceVariantSummary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            AppSurface(
-                cornerRadius = AppShapes.radiusMedium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = Dimens.gapXS),
-                color = scheme.tertiaryContainer,
+                    .squircleSurface(scheme.tertiaryContainer, AppShapes.radiusSmall)
+                    .padding(horizontal = Dimens.gapM, vertical = Dimens.listVertical),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "选中的列表行",
-                    Modifier.padding(
-                        horizontal = Dimens.gapM,
-                        vertical = Dimens.listVertical,
-                    ),
-                    style = MiuixTheme.textStyles.body2,
+                    "第 6 章　春雨",
+                    Modifier.weight(1f),
+                    style = textStyles.body2,
+                    color = scheme.onTertiaryContainer,
+                )
+                Text(
+                    "在读",
+                    style = textStyles.footnote1,
                     color = scheme.onTertiaryContainer,
                 )
             }

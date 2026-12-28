@@ -6,7 +6,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderSettings
+import com.radium.inkwell.reader.paginate.ChapterTextOffsets
+import com.radium.inkwell.reader.paginate.PageItem
+import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.paginate.PaginatedChapter
+import com.radium.inkwell.reader.paginate.Paginator
+import com.radium.inkwell.reader.paginate.RaisedHeaderSpan
 import com.radium.inkwell.reader.paginate.RaisedReaderHeader
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -20,11 +27,17 @@ class ReaderLayoutSpecTest {
         val base = ReaderSettings(fontId = "serif", raiseHeader = true, showImages = true)
         val edited = base.copy(
             fontSizeSp = 24f, bodyFontWeight = 700, lineSpacingMult = 2f, letterSpacingEm = 0.1f,
-            paragraphSpacingEm = 1f, firstLineIndentEm = 0f, justify = false, titleScale = 2f,
+            paragraphSpacingEm = 1f, firstLineIndentEm = 2f, justify = false, titleScale = 2f,
             titleTopSpacingDp = 32f, headerTopSpacingDp = -12f, marginHorizontalDp = 18f, marginVerticalDp = 16f,
         )
         assertEquals(base, edited.resetTypography())
+        assertEquals(0f, spec(base).firstLineIndentEm)
+        assertTrue(spec(base).justify)
+        assertEquals(2f, spec(edited).firstLineIndentEm)
     }
+
+    private fun currentTocKey(entries: List<TocItem>, chapter: Int, position: TocReadingPosition?): Int? =
+        entries.getOrNull(currentTocIndex(entries, chapter, position))?.key
 
     @Test
     fun tocSelectionFollowsTheSectionWithinOneSpineItem() {
@@ -38,6 +51,23 @@ class ReaderLayoutSpecTest {
         assertEquals(12, currentTocKey(entries, 0, TocReadingPosition(9, anchors, null)))
         assertEquals(12, currentTocKey(entries, 0, TocReadingPosition(6, anchors, "b")))
         assertEquals(13, currentTocKey(entries, 1, null))
+    }
+
+    @Test fun tocUsesDisplayedOffsetsOnBothSidesOfAnEpubAnchor() {
+        val entries = listOf(TocItem(0, "甲", anchor = "a", key = 10), TocItem(0, "乙", anchor = "b", key = 11))
+        val items = listOf(1, 2).map { PageItem.TextSlice(it, 0, 0, 0f, 16f, false) }
+        val page = PageSpec(0, 0, items, 3, 12)
+        val chapter = PaginatedChapter(0, "章", listOf(page), 12, anchorElements = mapOf("a" to 0, "b" to 1))
+        // 第二段从显示偏移 8 开始；前文缩短或变长一个 UTF-16 单元时，原文边界分别为 9 和 7。
+        for ((change, boundary) in listOf(
+            ChapterTextOffsets.Change(3, 5, 3, 4) to 9,
+            ChapterTextOffsets.Change(3, 4, 3, 5) to 7,
+        )) {
+            val result = Paginator.Result(chapter, emptyMap(), elementOffsets = intArrayOf(0, 3, 8),
+                textOffsets = ChapterTextOffsets(listOf(change)))
+            assertEquals(10, currentTocKey(entries, 0, result.tocReadingPosition(page, boundary - 1, null)))
+            assertEquals(11, currentTocKey(entries, 0, result.tocReadingPosition(page, boundary, null)))
+        }
     }
 
     private val density = Density(density = 3f, fontScale = 1f)
@@ -171,5 +201,50 @@ class ReaderLayoutSpecTest {
         val withInsets = spec(settings, IntInsets(0, 90, 0, 42), speechInsetPx = 60f)
         assertEquals(102f, withInsets.marginBottomPx)
         assertEquals(0f, withInsets.footerHeightPx)
+    }
+
+    @Test
+    fun `页眉页脚自定义槽位支持挖孔左右分栏、双空自动隐藏且非空切换零重排`() {
+        val defaultSpec = spec(ReaderSettings())
+        val customSlots = ReaderSettings(
+            headerLeft = PageInfoItem.BOOK_TITLE,
+            headerRight = PageInfoItem.TIME_AND_BATTERY,
+            footerLeft = PageInfoItem.CHAPTER_TITLE,
+            footerRight = PageInfoItem.PAGE_AND_PROGRESS,
+        )
+        assertEquals(defaultSpec, spec(customSlots))
+        assertTrue(customSlots.showsTimeInChrome)
+        assertTrue(customSlots.showsBatteryInChrome)
+
+        // 居中挖孔 + 页眉左右双槽：左右两槽各自避开摄像头居中挖孔。
+        val raised = buildLayoutSpec(
+            viewport = IntSize(1080, 2400),
+            settings = customSlots.copy(raiseHeader = true),
+            density = Density(3f),
+            cutout = IntInsets(0, 90, 0, 0),
+            infoLineHeight = 18.sp,
+            speechInsetPx = 0f,
+            statusArea = ReaderStatusArea(heightPx = 90, cutoutBounds = listOf(IntRect(516, 0, 564, 90))),
+        )
+        assertEquals(
+            RaisedReaderHeader(
+                topPx = 18f,
+                leftInsetPx = 72f,
+                rightInsetPx = 588f,
+                trailingSpan = RaisedHeaderSpan(leftInsetPx = 588f, rightInsetPx = 72f),
+            ),
+            raised.raisedHeader,
+        )
+
+        // 左右均设为「无」时自动收回带高，不留空带。
+        val emptyHeader = spec(ReaderSettings(headerLeft = PageInfoItem.NONE, headerRight = PageInfoItem.NONE))
+        assertEquals(0f, emptyHeader.headerHeightPx)
+        val emptyFooter = spec(ReaderSettings(footerLeft = PageInfoItem.NONE, footerRight = PageInfoItem.NONE))
+        assertEquals(0f, emptyFooter.footerHeightPx)
+
+        // 双长文本宽度自适应分配
+        assertEquals(120 to 180, allocateTwoFlexibleWidths(120, 180, 400))
+        assertEquals(100 to 300, allocateTwoFlexibleWidths(100, 380, 400))
+        assertEquals(200 to 200, allocateTwoFlexibleWidths(320, 340, 400))
     }
 }

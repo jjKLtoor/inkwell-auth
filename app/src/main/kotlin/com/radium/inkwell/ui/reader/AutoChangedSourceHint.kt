@@ -1,34 +1,29 @@
 package com.radium.inkwell.ui.reader
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import com.radium.inkwell.ui.components.AppSurface
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
-import com.radium.inkwell.ui.components.blockTouchesBelow
-import com.radium.inkwell.ui.components.smallGlassStroke
-import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.VerticalDivider
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Replace
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -52,24 +47,35 @@ internal fun AutoChangedSourceHint(
     pageBackdrop: LayerBackdrop?,
     modifier: Modifier = Modifier,
 ) {
-    val scheme = MiuixTheme.colorScheme
-    val overlayColor = readerOverlayColor()
-    val ink = scheme.onSurface
-    val glass = pageBackdrop != null
-    // 「撤销」按玻璃最坏的底推（底下透上来的是正文）：纸上刚好够线的褐，压到深一档的玻璃上就不够了
-    val action = remember(scheme.primary, overlayColor, ink, glass) {
-        if (glass) readerGlassAction(scheme.primary, overlayColor, ink) else scheme.primary
+    ReaderActionHint("撤销", onUndo, pageBackdrop, modifier) {
+        val style = MiuixTheme.textStyles.body2
+        Text("已换到来源「", style = style, maxLines = 1)
+        Text(
+            sourceName, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text("」", style = style, maxLines = 1)
     }
-    val shape = remember { squircleShape(AppShapes.radiusExtraLarge) }
-    AppSurface(
-        // 56dp 高的胶囊，28dp 的半径就是两头全圆
-        cornerRadius = AppShapes.radiusExtraLarge,
-        modifier = modifier
-            .readerGlass(pageBackdrop, shape, overlayColor, smallGlassStroke(dark = overlayColor.luminance() < 0.5f))
-            // 点在字上别漏给纸面（翻页、唤出菜单）
-            .blockTouchesBelow(),
-        color = if (glass) Color.Transparent else overlayColor,
-    ) {
+}
+
+@Composable
+internal fun GlobalRuleSavedHint(onRefresh: () -> Unit, pageBackdrop: LayerBackdrop?) {
+    ReaderActionHint("重新获取本章", onRefresh, pageBackdrop) {
+        Text("已保存全局规则", style = MiuixTheme.textStyles.body2)
+    }
+}
+
+@Composable
+private fun ReaderActionHint(
+    actionLabel: String,
+    onAction: () -> Unit,
+    pageBackdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+    message: @Composable RowScope.() -> Unit,
+) = BoxWithConstraints(modifier) {
+    // 窄屏或大字号下让长操作名自行换行，同时给消息留出显示宽度。
+    val actionWidth = maxWidth / 2
+    ReaderFloatingSurface(pageBackdrop, AppShapes.radiusExtraLarge) { colors ->
         Row(
             Modifier.padding(
                 start = Dimens.gapL,
@@ -80,36 +86,29 @@ internal fun AutoChangedSourceHint(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                MiuixIcons.Replace,
+                AppIcons.Replace,
                 contentDescription = null,
-                tint = ink,
+                tint = colors.content,
                 modifier = Modifier.size(Dimens.iconSm),
             )
             Spacer(Modifier.width(Dimens.gapS))
-            // 三段字合成一个读屏节点；liveRegion：胶囊一出来 TalkBack 就念，看不见的人也知道书源被换了
+            // 内容变化时一次性播报消息，保留操作按钮自己的读屏焦点。
             Row(
                 Modifier
                     .weight(1f, fill = false)
                     .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("已换到来源「", style = MiuixTheme.textStyles.body2, color = ink, maxLines = 1)
-                Text(
-                    sourceName,
-                    style = MiuixTheme.textStyles.body2,
-                    color = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Text("」", style = MiuixTheme.textStyles.body2, color = ink, maxLines = 1)
-            }
+                content = message,
+            )
             VerticalDivider(
                 Modifier
                     .padding(start = Dimens.gapM)
                     .height(Dimens.iconSm),
             )
-            AppTextButton("撤销", onClick = onUndo, contentColor = action)
+            AppTextButton(
+                actionLabel, onClick = onAction,
+                modifier = Modifier.widthIn(max = actionWidth), contentColor = colors.action,
+            )
         }
     }
 }

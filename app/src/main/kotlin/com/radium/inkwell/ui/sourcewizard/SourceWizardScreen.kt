@@ -5,12 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +18,8 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.core.source.SearchResult
@@ -105,6 +106,7 @@ private fun FormStep(state: SourceWizardUiState, viewModel: SourceWizardViewMode
     // 每一步各记各的滚动位置：从核对页底下点进「高级」，不该落在高级页的半中间
     val scroll = key(state.step) { rememberScrollState() }
     AppScaffold(
+        avoidIme = true,
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         topBar = {
@@ -121,10 +123,6 @@ private fun FormStep(state: SourceWizardUiState, viewModel: SourceWizardViewMode
                 .fillMaxSize()
                 // 只让开两侧：顶栏高度垫在滚动内容开头（内容滚到毛玻璃顶栏下面），导航栏高度垫在末尾（见 AppScaffold）
                 .padding(padding.horizontalOnly())
-                // padding 里已含导航栏高度：先标成已消费，下面的 imePadding 才不会把导航栏那截再算一遍
-                .consumeWindowInsets(padding)
-                // 网址、书名、书源名、规则各栏都是输入框：键盘弹起会盖住下面的按钮
-                .imePadding()
                 .pageScroll()
                 .verticalScroll(scroll, overscrollEffect = null)
                 .padding(
@@ -159,6 +157,7 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
     }
     // 整页是 WebView：它不在 Compose 里画，录不进毛玻璃取样的图层，顶栏保持实色
     AppScaffold(
+        avoidIme = true,
         blurBars = false,
         topBar = {
             AppToolbar(navigationIcon = { BackButton(onClick = goBack) }) {
@@ -166,13 +165,12 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
             }
         },
     ) { padding ->
-        // 不滚动的整页：整块让开系统栏；搜索框在网页里，键盘弹起时把网页和底下的按钮一起顶上去
+        // 只让开两侧与顶栏：底部提示与按钮区自己承担一次导航栏留白，让页面底色自然延伸到导航条下方
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding(),
+                .padding(padding.horizontalOnly())
+                .padding(top = padding.calculateTopPadding()),
         ) {
             // 换步骤（搜索 → 点目录）就换一个全新的 WebView：注入的脚本跟着模式走，旧页面的状态别带过来
             key(state.step, start) {
@@ -189,7 +187,12 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapM),
+                    .padding(
+                        start = Dimens.listHorizontal,
+                        end = Dimens.listHorizontal,
+                        top = Dimens.gapM,
+                        bottom = Dimens.gapM + padding.calculateBottomPadding(),
+                    ),
                 verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
             ) {
                 Text(hint, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -211,13 +214,15 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
 @Composable
 private fun InputStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel) {
     val busy = state.progress != null
-    SectionHeader("书的网址")
+    SectionHeader("粘贴目录、详情或正文页网址")
     SettingGroup {
         SettingBlock {
             CompactTextField(
                 value = state.url,
                 onValueChange = viewModel::setUrl,
                 placeholder = "https://",
+                onDone = { if (state.url.isNotBlank() && !busy) viewModel.submit() },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             )
             PrimaryButton(
                 text = "开始识别",
@@ -231,8 +236,7 @@ private fun InputStep(state: SourceWizardUiState, viewModel: SourceWizardViewMod
     }
     state.inputError?.let { SettingFootnote(it, color = MiuixTheme.colorScheme.error) }
     SettingFootnote(
-        "在浏览器里打开这本书的目录页（列出全部章节的那一页）或详情页，复制地址粘贴到这里；" +
-            "正在读的某一章的地址也行。应用会认出目录和正文在页面上的位置，生成一个来源。",
+        "从浏览器复制这本书的网址。应用会识别目录和正文的位置，生成一个来源。",
     )
     SettingFootnote("识别只看这一本书的页面，不会搜索整个网站。需要登录、有人机验证的网站认不出来。")
 }
@@ -318,12 +322,13 @@ private fun ReviewStep(state: SourceWizardUiState, viewModel: SourceWizardViewMo
                 placeholder = "来源名称",
             )
             PrimaryButton(
-                text = "保存来源并打开这本书",
-                onClick = viewModel::save,
+                text = "保存原生来源并打开这本书",
+                onClick = { viewModel.save() },
                 enabled = state.canSave,
                 loading = state.saving,
                 modifier = Modifier.fillMaxWidth(),
             )
+            SettingRow("保存为 Legado 来源", onClick = { if (state.canSave) viewModel.save(native = false) })
             if (state.saving) BusyLine("正在按规则试抓目录和正文…")
         }
     }

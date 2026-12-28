@@ -10,6 +10,9 @@ import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.EnabledSourceMeta
 import kotlinx.coroutines.flow.Flow
 
+data class WarmupSource(val id: String, val updatedAt: Long)
+data class SourcePayload(val id: String, val updatedAt: Long, val json: String)
+
 @Dao
 interface BookSourceDao {
     /**
@@ -28,7 +31,7 @@ interface BookSourceDao {
     fun observeAll(): Flow<List<BookSourceListItem>>
 
     /**
-     * 启用源的元数据，顺序即书源管理里的手动顺序。规则正文用 [getById] 逐条取（避免一次 Cursor 塞满大 JSON），
+     * 启用源的元数据，顺序即书源管理里的手动顺序。规则正文由仓库分批取，
      * 仓库先按 updatedAt 查解码缓存，命中就不必取。
      */
     @Query(
@@ -40,6 +43,31 @@ interface BookSourceDao {
         """,
     )
     suspend fun getEnabledMeta(): List<EnabledSourceMeta>
+
+    /** 先取在读书和最近搜索的来源。排序、截断都交给 SQLite，不加载整库 JSON。 */
+    @Query(
+        """
+        SELECT s.id, s.updatedAt FROM book_source s
+        LEFT JOIN (
+            SELECT sourceId, MAX(MAX(readAt, openedAt)) AS lastRead
+            FROM book WHERE deleted = 0 AND inShelf = 1 AND sourceId IS NOT NULL
+            GROUP BY sourceId
+        ) recent ON recent.sourceId = s.id
+        WHERE s.enabled = 1 AND s.deleted = 0
+        ORDER BY recent.lastRead DESC, s.searchAt DESC, s.sortOrder, s.name, s.id
+        LIMIT :count
+        """,
+    )
+    suspend fun getWarmupSources(count: Int): List<WarmupSource>
+
+    /** 每批至多 16 条，每条地址和 JSON 共 32 KiB 以内。更大的规则走原有单行读取。 */
+    @Query(
+        """
+        SELECT id, updatedAt, json FROM book_source
+        WHERE id IN (:ids) AND length(CAST(json AS BLOB)) + length(CAST(id AS BLOB)) <= 32768
+        """,
+    )
+    suspend fun getSmallRules(ids: List<String>): List<SourcePayload>
 
     @Query("SELECT * FROM book_source WHERE id = :id")
     suspend fun getById(id: String): BookSourceEntity?
@@ -72,11 +100,29 @@ interface BookSourceDao {
     /**
      * 软删除：打标记而不是删行，并**同时更新 updatedAt** —— 合并靠它做 LWW 裁决，
      * 不更新的话远端那份旧副本会比墓碑还"新"，删除又被覆盖回来。
+     * 旧版书源墓碑不再保留完整规则正文，避免反复导入删除导致本地与 WebDAV 备份持续膨胀；
+     * 原生来源（`inkwell-v1:`）仍保留正文用于修订号与三方合并校验。
      */
-    @Query("UPDATE book_source SET deleted = 1, updatedAt = :now WHERE id = :id")
+    @Query(
+        """
+        UPDATE book_source
+           SET deleted = 1,
+               updatedAt = :now,
+               json = CASE WHEN id LIKE 'inkwell-v1:%' THEN json ELSE '{}' END
+         WHERE id = :id
+        """,
+    )
     suspend fun softDeleteById(id: String, now: Long)
 
-    @Query("UPDATE book_source SET deleted = 1, updatedAt = :now WHERE id IN (:ids)")
+    @Query(
+        """
+        UPDATE book_source
+           SET deleted = 1,
+               updatedAt = :now,
+               json = CASE WHEN id LIKE 'inkwell-v1:%' THEN json ELSE '{}' END
+         WHERE id IN (:ids)
+        """,
+    )
     suspend fun softDeleteByIds(ids: List<String>, now: Long)
 
     @Query("UPDATE book_source SET enabled = :enabled, updatedAt = :now WHERE id IN (:ids)")

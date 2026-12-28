@@ -21,7 +21,6 @@ class ReadingStatsRepository(
     private val db: InkwellDb,
     private val dao: ReadingStatDao,
     private val prefs: WebDavPrefs,
-    private val onChanged: () -> Unit = {},
 ) {
     /** 把 [millis] 记到 [at] 那一天的这本书上。读改写放一个事务里：两次记录挨得很近时别丢一次 */
     suspend fun record(
@@ -39,7 +38,6 @@ class ReadingStatsRepository(
                 dao.upsert(ReadingStatEntity(device, day, bookId, (current?.millis ?: 0) + millis, at))
             }
         }
-        onChanged()
     }
 
     fun observeAll(): Flow<List<ReadingStatEntity>> = dao.observeAll()
@@ -65,7 +63,6 @@ class ReadingStatsRepository(
                 }
             }
         }
-        onChanged()
     }
 }
 
@@ -73,7 +70,7 @@ class ReadingStatsRepository(
  * 阅读页的计时器：只算「人在读」的时间。
  *
  * 阅读页在前台不等于在读 —— 屏幕常亮是默认开的，人起身走开，App 能在一页上停一下午。
- * 所以按「活动」计：每次翻页（含自动翻页、滚动越过一页）算一次活动，两次活动之间的间隔计入时长，
+ * 所以按「活动」计：每次翻页（含滚动越过一页）算一次活动，两次活动之间的间隔计入时长，
  * 但单段最多算 [idleCapMs]：一页字再多也读不了几分钟，超出的部分多半是人不在了。
  * 进后台 / 退出阅读页时以那一刻收尾，同样受这个上限约束。
  *

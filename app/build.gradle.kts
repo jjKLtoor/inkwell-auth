@@ -14,7 +14,8 @@ android {
 
     defaultConfig {
         applicationId = "com.radium.inkwell"
-        minSdk = 33
+        manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine"
+        minSdk = 30
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         // 版本号单点配置在 gradle/libs.versions.toml 的 [versions] inkwell
@@ -55,6 +56,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Debug builds use the dedicated debug signature and package ID so they can be
+            // installed beside a signed beta without touching the user's production data.
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine.debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -86,10 +93,26 @@ kotlin {
 // 这个 extra 拉起我们 —— 正式包里放着它，就是谁都能往用户书架上塞一本书，再经 WebDAV 扩散到所有设备。
 // 不能按 debuggable 判：baselineprofile 插件生成的 nonMinifiedRelease / benchmarkRelease 都不可调试，
 // 按它关掉，profile 就生成不出来了。默认值 false 在 res/values/profile_seed.xml。
+val sourceShareOrigin = providers.environmentVariable("INKWELL_SOURCE_ORIGIN")
+    .orElse("").map { it.trim().trimEnd('/') }
+
 androidComponents {
+    onVariants(selector().withBuildType("release")) {
+        it.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+
     // AGP 9 起 resValues 默认关闭，关着时下面的 put 只换来一句警告、什么都不生成
     finalizeDsl { android -> android.buildFeatures.resValues = true }
     onVariants { variant ->
+        variant.resValues.put(
+            variant.makeResValueKey("string", "source_share_origin"),
+            sourceShareOrigin.map { origin ->
+                require(origin.isEmpty() || Regex("""https://[a-z0-9.-]+(?::[0-9]+)?""").matches(origin)) {
+                    "INKWELL_SOURCE_ORIGIN 必须是 HTTPS origin"
+                }
+                com.android.build.api.variant.ResValue(origin, "允许直接预览书源的分享站 origin")
+            },
+        )
         if (variant.buildType == "nonMinifiedRelease" || variant.buildType == "benchmarkRelease") {
             variant.resValues.put(
                 variant.makeResValueKey("bool", "profile_seed_enabled"),
@@ -97,6 +120,11 @@ androidComponents {
             )
         }
     }
+}
+
+// 只筛选生成的 Baseline Profile，Startup Profile 仍保留完整的启动布局规则。
+baselineProfile {
+    filter { include("com.radium.inkwell.**") }
 }
 
 // Compose 编译器指标：哪些 composable 不可跳过（non-skippable）、哪些入参类型不稳定。
@@ -120,6 +148,23 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
+    // Miuix 负责界面。仅禁止 Material 控件和图标包，保留双栏导航和窗口尺寸计算。
+    // 使用约束让意外引入的传递依赖在解析时明确报错，避免静默排除后运行时缺类。
+    constraints {
+        listOf(
+            "androidx.compose.material3:material3",
+            "androidx.compose.material:material",
+            "androidx.compose.material:material-icons-core",
+            "androidx.compose.material:material-icons-extended",
+        ).forEach { module ->
+            for (suffix in listOf("", "-android")) {
+                add("implementation", module + suffix) {
+                    version { rejectAll() }
+                    because("Inkwell 使用 Miuix 控件和 Miuix Symbol 图标")
+                }
+            }
+        }
+    }
     implementation(project(":core"))
     implementation(project(":reader"))
 
@@ -131,6 +176,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(project(":translation-ipc"))
 
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
@@ -139,12 +185,9 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
-    implementation(libs.miuix.icons)
+    implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.blur)
     implementation(libs.miuix.material)
-    implementation(libs.compose.material.icons)
-    implementation(libs.compose.ui.tooling.preview)
-    debugImplementation(libs.compose.ui.tooling)
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.webkit)
@@ -167,8 +210,13 @@ dependencies {
     implementation(libs.koin.compose.viewmodel)
 
     implementation(libs.okhttp)
+    implementation(libs.zxing.embedded)
+    implementation(libs.zxing.core)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    // 金标联盟（ITGSA）SharedView Kit：一镜到底跨 Activity 转场（运行期由支持协议的厂商 ROM 承接，
+    // AAR 自带 consumer proguard 规则，本地集成免引入明文 HTTP Nexus 仓库）。
+    implementation(files("libs/sharedview-kit-1.0.0.5.aar"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)

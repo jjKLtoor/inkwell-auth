@@ -10,6 +10,7 @@ import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.SearchPage
 import com.radium.inkwell.core.source.SearchPageTiming
 import com.radium.inkwell.core.source.SearchResult
+import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.normalizeSearchKeyword
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
@@ -21,6 +22,7 @@ import com.radium.inkwell.data.repo.TitleMatch
 import com.radium.inkwell.ui.bookshelf.revealsHiddenBook
 import com.radium.inkwell.ui.bookshelf.ShelfIndex
 import com.radium.inkwell.ui.bookshelf.searchableShelf
+import com.radium.inkwell.ui.bookshelf.visibleSearchHistory
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -31,11 +33,17 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -99,6 +107,8 @@ enum class SearchSort(val label: String) {
 
 data class SearchUiState(
     val query: String = "",
+    /** 本轮提交给来源的关键词。编辑 [query] 时，翻页、继续和排序仍按这个词。 */
+    val submittedKeyword: String = "",
     val searching: Boolean = false,
     val results: List<SearchHit> = emptyList(),
     val sourceCount: Int = 0,
@@ -155,6 +165,15 @@ class SearchViewModel(
 
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
+
+    private val shelfBooks = bookRepo.books.shareIn(viewModelScope, SharingStarted.Lazily, replay = 1)
+    internal val shelfResults = combine(
+        shelfBooks.map(::ShelfSearchIndex),
+        state.map { it.query }.distinctUntilChanged().map(::normalizeSearchMatch).distinctUntilChanged(),
+    ) { index, keyword ->
+        ShelfSearchResults(keyword, index.search(keyword))
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 
     val messages = MessageBus()
 
@@ -216,14 +235,6 @@ class SearchViewModel(
     /** 暂停时拍下还没跑完的源；返回列表后 [resumeSearch] 接着跑，不重开一轮、不清已有结果 */
     private var paused: PausedSearch? = null
 
-    /**
-     * 当前这批结果是用哪个词搜出来的。翻页、暂停/继续、换排序都必须用它，**不能**读 [SearchUiState.query]：
-     * 那是输入框的实时内容，每敲一个字就变。搜完「A」再把框里改成「B」（还没回车）就滑到底，
-     * 第 2 页会按「B」去搜、并进「A」的列表；点开一本再返回点「继续搜索」也一样串词；
-     * 清空输入框再滑到底，则是拿空关键词去搜。
-     */
-    private var activeKeyword: String = ""
-
     private data class PausedSearch(
         val remaining: List<BookSourceRule>,
         val alreadyMore: List<BookSourceRule>,
@@ -276,11 +287,16 @@ class SearchViewModel(
                 currentCoroutineContext().ensureActive()
             }
         }
-        // 书架变动时刷新"已加入"标记（本页加书、别处加/删、跨书源加了同名书都算）。
-        // 隐藏区上了锁时隐藏的书不算在架 —— 否则一次搜索就绕开了那把锁，见 searchableShelf
+        // DataStore 每次写入都会推送锁状态，搜一个词写历史不需要重建整架索引。
+        val booksAndLock = combine(shelfBooks, appPrefs.hiddenRequireAuth.distinctUntilChanged()) { books, locked ->
+            books to locked
+        }
         viewModelScope.launch {
-            searchableShelf(bookRepo, appPrefs).collect { shelf ->
-                _state.value = _state.value.copy(shelf = shelf)
+            booksAndLock.collectLatest { (books, locked) ->
+                // 锁定时先撤掉旧标记。书架或锁变化会取消旧计算，不能用上次的结果覆盖新状态。
+                if (locked) _state.update { it.copy(shelf = ShelfIndex()) }
+                val shelf = withContext(Dispatchers.Default) { searchableShelf(books, locked) }
+                _state.update { it.copy(shelf = shelf) }
             }
         }
         viewModelScope.launch {
@@ -288,16 +304,22 @@ class SearchViewModel(
             // 「关着却显示历史」比「多判一次」代价大得多。
             // 指向上锁隐藏书的词也滤掉：记录时已经拦了，但上锁之前记下的、或后来才藏起来的书，
             // 词早就在历史里了 —— 锁一上，它们就该跟着看不见
+            var checkedShelf: Pair<List<BookEntity>, Boolean>? = null
             combine(
                 appPrefs.searchHistoryEnabled,
                 appPrefs.searchHistory,
-                bookRepo.books,
-                appPrefs.hiddenRequireAuth,
-            ) { on, list, books, locked ->
-                if (!on) emptyList()
-                else list.filterNot { revealsHiddenBook(it, books, locked) }
-            }.distinctUntilChanged().collect { list ->
-                _state.value = _state.value.copy(history = list, historyLoaded = true)
+                booksAndLock,
+            ) { on, list, shelf ->
+                (if (on) list else emptyList()) to shelf
+            }.collectLatest { (list, shelf) ->
+                val (books, locked) = shelf
+                val visible = if (locked && list.isNotEmpty()) {
+                    // 仅书架或锁状态变化时撤掉旧历史。单独删词时留住列表及滚动位置。
+                    if (checkedShelf !== shelf) _state.update { it.copy(history = emptyList(), historyLoaded = false) }
+                    withContext(Dispatchers.Default) { visibleSearchHistory(list, books) }
+                } else list
+                checkedShelf = shelf
+                _state.update { it.copy(history = visible, historyLoaded = true) }
             }
         }
     }
@@ -308,9 +330,10 @@ class SearchViewModel(
         search()
     }
 
-    /** 「全部书源都没搜通」的重试：按上一次真正搜的那个词再来，不读输入框此刻的内容（见 [activeKeyword]） */
+    /** 「全部书源都没搜通」的重试：按上一次真正提交的关键词重试。 */
     fun retrySearch() {
-        if (activeKeyword.isNotEmpty()) searchFromHistory(activeKeyword)
+        val keyword = _state.value.submittedKeyword
+        if (keyword.isNotEmpty()) searchFromHistory(keyword)
     }
 
     fun removeHistory(keyword: String) {
@@ -340,7 +363,7 @@ class SearchViewModel(
     fun setSort(sort: SearchSort) {
         if (sort == _state.value.sort) return
         sortJob?.cancel()
-        val keyword = activeKeyword
+        val keyword = _state.value.submittedKeyword
         val snapshot = _state.value.results
         val sortId = _state.value.sortId + 1
         // 先拍快照再丢到 Default：Collator 拼音排几百上千条会卡住主线程，
@@ -366,9 +389,9 @@ class SearchViewModel(
         // 单独起协程、不挂在 searchJob 上：紧接着再搜一次会 cancel 掉 searchJob，这条历史不该跟着丢。
         // 没有可用书源也照记 —— 用户导好书源回来，正好点历史重搜。
         // 指向上锁隐藏书的词不记（见 revealsHiddenBook）：搜索页不经验证就能打开
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             val locked = appPrefs.hiddenRequireAuth.first()
-            if (!revealsHiddenBook(keyword, bookRepo.books.first(), locked)) {
+            if (!locked || !revealsHiddenBook(keyword, bookRepo.books.first(), locked)) {
                 appPrefs.addSearchHistory(keyword)
             }
         }
@@ -395,6 +418,7 @@ class SearchViewModel(
         val searchId = _state.value.searchId + 1
         _state.update {
             it.copy(
+                submittedKeyword = keyword,
                 searching = true,
                 searchPaused = false,
                 earlyStopped = false,
@@ -407,7 +431,6 @@ class SearchViewModel(
             )
         }
         searchJob = viewModelScope.launch {
-            activeKeyword = keyword
             hitsMutex.withLock { hits.clear() }
             moreAcc.clear()
             pagingRules = emptyList()
@@ -481,7 +504,7 @@ class SearchViewModel(
             remaining = remaining,
             alreadyMore = nextPageRules,
             fetchPage = inFlightPage,
-            keyword = activeKeyword,
+            keyword = s.submittedKeyword,
             searchId = s.searchId,
         ).takeIf { remaining.isNotEmpty() }
         if (s.searching && paused != null) pausedAt = nowMs()
@@ -506,7 +529,7 @@ class SearchViewModel(
         // 被掐掉的这一轮走不到 finishRound，已经测到的速度在这里落库
         flushSearchStats()
         val searchId = s.searchId
-        val keyword = activeKeyword
+        val keyword = s.submittedKeyword
         val generation = roundGen
         viewModelScope.launch {
             val snapshot = hitsMutex.withLock { hits.values.toList() }
@@ -852,7 +875,7 @@ class SearchViewModel(
 
     fun loadMore() {
         val s = _state.value
-        val keyword = activeKeyword
+        val keyword = s.submittedKeyword
         if (s.searching || s.loadingMore || s.searchPaused || !s.hasMore || pagingRules.isEmpty() ||
             keyword.isEmpty()
         ) return

@@ -6,11 +6,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import com.radium.inkwell.ui.components.animationsEnabled
+import androidx.compose.ui.text.font.FontFamily
+import com.radium.inkwell.ui.components.rememberAnimatorDurationScale
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.TextStyles
 import top.yukonga.miuix.kmp.theme.ThemeController
 
 /**
@@ -37,7 +39,7 @@ fun rememberResolvedScheme(config: ThemeConfig, systemDark: Boolean): Pair<Color
 }
 
 @Composable
-private fun rememberWallpaperColors(dark: Boolean): Colors {
+internal fun rememberWallpaperColors(dark: Boolean): Colors {
     val controller = remember(dark) {
         ThemeController(if (dark) ColorSchemeMode.MonetDark else ColorSchemeMode.MonetLight)
     }
@@ -67,6 +69,7 @@ private fun rememberWallpaperColors(dark: Boolean): Colors {
 @Composable
 fun InkwellTheme(
     config: ThemeConfig = ThemeConfig(),
+    uiFontFamily: FontFamily = FontFamily.Default,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -81,15 +84,37 @@ fun InkwellTheme(
     }
     // 用户在系统设置里切「移除动画」时只换方案对象，不换调用点：按 animate 拆成两个 MiuixTheme 调用点
     // 的话，子树换槽位重建，滚动位置、展开态之类全丢
-    val motion = if (animationsEnabled()) AppMotionScheme.Default else AppMotionScheme.Instant
+    val motion = if (rememberAnimatorDurationScale() == 0f) AppMotionScheme.Instant else AppMotionScheme.Default
     MiuixTheme(controller = controller) {
-        CompositionLocalProvider(LocalMotionScheme provides motion) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = scheme.surface,
-                contentColor = scheme.onSurface,
-                content = content,
-            )
+        val baseTextStyles = MiuixTheme.textStyles
+        val textStyles = remember(baseTextStyles, uiFontFamily) { baseTextStyles.withFontFamily(uiFontFamily) }
+        MiuixTheme(controller = controller, textStyles = textStyles) {
+            CompositionLocalProvider(LocalMotionScheme provides motion) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = scheme.surface,
+                    contentColor = scheme.onSurface,
+                    content = content,
+                )
+            }
         }
     }
 }
+
+/** 根主题的文字样式统一换字形，显式指定等宽字体的代码和地址仍由调用点保留。 */
+internal fun TextStyles.withFontFamily(fontFamily: FontFamily): TextStyles = copy(
+    main = main.copy(fontFamily = fontFamily),
+    paragraph = paragraph.copy(fontFamily = fontFamily),
+    body1 = body1.copy(fontFamily = fontFamily),
+    body2 = body2.copy(fontFamily = fontFamily),
+    button = button.copy(fontFamily = fontFamily),
+    footnote1 = footnote1.copy(fontFamily = fontFamily),
+    footnote2 = footnote2.copy(fontFamily = fontFamily),
+    headline1 = headline1.copy(fontFamily = fontFamily),
+    headline2 = headline2.copy(fontFamily = fontFamily),
+    subtitle = subtitle.copy(fontFamily = fontFamily),
+    title1 = title1.copy(fontFamily = fontFamily),
+    title2 = title2.copy(fontFamily = fontFamily),
+    title3 = title3.copy(fontFamily = fontFamily),
+    title4 = title4.copy(fontFamily = fontFamily),
+)

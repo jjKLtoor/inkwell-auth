@@ -9,22 +9,24 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,6 +37,8 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,6 +46,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -51,6 +56,7 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
 import com.radium.inkwell.ui.components.BackButton
@@ -65,6 +71,7 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
@@ -76,25 +83,15 @@ import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.verticalPlus
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.sheetBottomInset
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.FloatingActionButton
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Blocklist
-import top.yukonga.miuix.kmp.icon.extended.Clear
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Import
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Share
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -104,7 +101,7 @@ fun ReplaceRuleScreen(
     viewModel: ReplaceRuleViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     var showImportMenu by remember { mutableStateOf(false) }
     var showUrlImport by remember { mutableStateOf(false) }
     var importUrl by remember { mutableStateOf("") }
@@ -143,6 +140,7 @@ fun ReplaceRuleScreen(
         }
     }
     AppScaffold(
+        avoidIme = true,
         // 两条都用窄栏（AppToolbar），不用 AppTopBar 的大标题折叠栏（同来源管理）：这页有多选态，
         // 上下文操作栏与常规栏来回切，高度不同进出多选就像跳了一下；大标题栏夹着搜索框也会忽高忽低
         containerColor = pageColor,
@@ -165,7 +163,7 @@ fun ReplaceRuleScreen(
                             if (state.importLoading) {
                                 AppLoadingIndicator(color = LocalContentColor.current, size = Dimens.buttonSpinner)
                             } else {
-                                Icon(MiuixIcons.Import, contentDescription = "导入规则")
+                                Icon(AppIcons.Import, contentDescription = "导入规则")
                             }
                         }
                         AppDropdownMenu(
@@ -210,7 +208,7 @@ fun ReplaceRuleScreen(
             AnimatedVisibility(visible = !selectionMode, enter = bottomBarEnter(), exit = bottomBarExit()) {
                 FloatingActionButton(onClick = viewModel::newRule) {
                     // Miuix 的悬浮按钮不替内容设前景色，图标色自己给
-                    Icon(MiuixIcons.Add, contentDescription = "新建规则", tint = MiuixTheme.colorScheme.onPrimary)
+                    Icon(AppIcons.Add, contentDescription = "新建规则", tint = MiuixTheme.colorScheme.onPrimary)
                 }
             }
         },
@@ -220,10 +218,10 @@ fun ReplaceRuleScreen(
             BatchActionBar(
                 visible = selectionMode,
                 actions = listOf(
-                    BatchAction(MiuixIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
-                    BatchAction(MiuixIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
-                    BatchAction(MiuixIcons.Share, "导出", onClick = viewModel::exportSelected),
-                    BatchAction(MiuixIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
+                    BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
+                    BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
+                    BatchAction(AppIcons.Share, "导出", onClick = viewModel::exportSelected),
+                    BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 onHeightChange = { batchBarHeight = it },
             )
@@ -234,7 +232,7 @@ fun ReplaceRuleScreen(
         } else if (state.rules.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding)) {
                 EmptyState(
-                    icon = MiuixIcons.Clear,
+                    icon = AppIcons.Clear,
                     title = "还没有净化规则",
                     hint = "用来删掉正文里的广告、水印和防盗段落。" +
                         "支持导入阅读（Legado）格式的净化规则，链接和剪贴板在右上角",
@@ -245,31 +243,27 @@ fun ReplaceRuleScreen(
         } else if (state.visibleRules.isEmpty() && state.narrowed) {
             // 搜不到 / 筛完是空的：说一句并给出口，不是一片空白（同来源管理）
             EmptyState(
-                icon = MiuixIcons.Search,
+                icon = AppIcons.Search,
                 title = "没有符合条件的规则",
                 hint = "换个关键词，或放宽筛选条件",
                 actionLabel = "清除筛选",
                 onAction = viewModel::clearFilters,
-                modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                modifier = Modifier.padding(padding),
             )
         } else {
             // 只让开两侧：顶栏（连同压在下面的搜索、筛选）的高度垫在列表开头，列表滚到毛玻璃下面；
-            // 导航栏高度垫在末尾（见 AppScaffold）。顶栏里有搜索框：键盘弹起会盖住列表下半截，
-            // padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
+            // 导航栏高度垫在末尾，键盘弹出时由 AppScaffold 调整。
             LazyColumn(
                 Modifier
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
-                    .consumeWindowInsets(padding)
-                    .imePadding()
                     .pageScroll(),
-                contentPadding = PaddingValues(
-                    top = padding.calculateTopPadding() + Dimens.gapS,
+                contentPadding = padding.verticalPlus(
+                    top = Dimens.gapS,
                     // 平时给悬浮的「新建」按钮让位（Miuix 悬浮按钮 60dp 高 + 边距）：不留的话最后一条行尾的开关
                     // 正好压在按钮下面，还滚不出来；按钮坐在导航栏上面，所以再加上导航栏的高度。
                     // 多选时按钮收起，底部压着的是操作条：最后几行要能滚到它上面
-                    bottom = padding.calculateBottomPadding() +
-                        if (selectionMode) batchBarHeight else Dimens.touchTarget + Dimens.gapXXL,
+                    bottom = if (selectionMode) batchBarHeight else Dimens.touchTarget + Dimens.gapXXL,
                 ),
                 overscrollEffect = null,
             ) {
@@ -293,7 +287,44 @@ fun ReplaceRuleScreen(
         }
     }
 
-    state.editing?.let { draft ->
+    state.editing?.let { initialDraft ->
+        // 编辑面板用同步 Compose Snapshot 状态托管表单输入（按 editorSessionId 隔离），
+        // 彻底切断击键经过 StateFlow 异步回环导致的 IME 组合失步与光标倒走问题。
+        val sessionId = state.editorSessionId
+        var name by rememberSaveable(sessionId) { mutableStateOf(initialDraft.name) }
+        var pattern by rememberSaveable(sessionId) { mutableStateOf(initialDraft.pattern) }
+        var replacement by rememberSaveable(sessionId) { mutableStateOf(initialDraft.replacement) }
+        var isRegex by rememberSaveable(sessionId) { mutableStateOf(initialDraft.isRegex) }
+        var scope by rememberSaveable(sessionId) { mutableStateOf(initialDraft.scope) }
+        var sampleText by rememberSaveable(sessionId) { mutableStateOf("") }
+
+        val currentDraft = initialDraft.copy(
+            name = name,
+            pattern = pattern,
+            replacement = replacement,
+            isRegex = isRegex,
+            scope = scope,
+        )
+        LaunchedEffect(sessionId) {
+            snapshotFlow {
+                RulePreviewInput(
+                    pattern = pattern,
+                    replacement = replacement,
+                    isRegex = isRegex,
+                    matchSimplified = initialDraft.matchSimplified,
+                    sample = sampleText,
+                )
+            }.collect { input ->
+                viewModel.recomputePreview(
+                    pattern = input.pattern,
+                    replacement = input.replacement,
+                    isRegex = input.isRegex,
+                    matchSimplified = input.matchSimplified,
+                    sample = input.sample,
+                )
+            }
+        }
+
         // 有没保存的改动时，下滑、按返回都不能一碰就关 —— 从前一碰就关，填了半天的正则说没就没。
         // Miuix 面板是先把面板动画移出屏幕、再回调关闭请求，回调里说不就晚了，所以分三路拦：
         // - 有改动时 allowDismiss = false：下滑、点遮罩一律弹回原位，不关；
@@ -301,16 +332,17 @@ fun ReplaceRuleScreen(
         //   有改动时弹「放弃编辑？」；
         // - 标题行左边的 ×（HyperOS 编辑面板的「取消」位）：有改动先问，没改动直接收。
         // 「放弃」之后自己收起面板，那一下要放行（discarding），否则又被这里拦回去。
-        var askDiscard by remember { mutableStateOf(false) }
-        var discarding by remember { mutableStateOf(false) }
-        val guarded = state.editorDirty && !discarding
+        var askDiscard by remember(sessionId) { mutableStateOf(false) }
+        var discarding by remember(sessionId) { mutableStateOf(false) }
+        val editorDirty = currentDraft != state.editingOriginal
+        val guarded = editorDirty && !discarding
         AppBottomSheet(
             // 动画播完才让 ViewModel 清掉草稿：先清的话面板当场从组合树摘掉，退场动画被掐断
             onDismissRequest = viewModel::dismissEditor,
-            title = if (draft.id.isEmpty()) "新建净化规则" else "编辑净化规则",
+            title = if (initialDraft.id.isEmpty()) "新建净化规则" else "编辑净化规则",
             startAction = {
                 AppIconButton(onClick = { if (guarded) askDiscard = true else dismiss() }) {
-                    Icon(MiuixIcons.Close, contentDescription = "关闭")
+                    Icon(AppIcons.Close, contentDescription = "关闭")
                 }
             },
             // HyperOS 编辑面板的「✓」= 保存（从前是表单末尾右下角一个「保存」按钮，长表单得滚到底才找得到）。
@@ -321,8 +353,8 @@ fun ReplaceRuleScreen(
                         AppLoadingIndicator(size = Dimens.buttonSpinner)
                     }
                 } else {
-                    AppIconButton(onClick = viewModel::save, enabled = state.patternError == null) {
-                        Icon(MiuixIcons.Ok, contentDescription = "保存")
+                    AppIconButton(onClick = { viewModel.save(currentDraft) }, enabled = state.patternError == null) {
+                        Icon(AppIcons.Ok, contentDescription = "保存")
                     }
                 }
             },
@@ -337,12 +369,22 @@ fun ReplaceRuleScreen(
                 onBackCompleted = { askDiscard = true },
             )
             Editor(
-                draft = draft,
-                sampleText = state.sampleText,
+                name = name,
+                onNameChange = { name = it },
+                pattern = pattern,
+                onPatternChange = { pattern = it },
+                replacement = replacement,
+                onReplacementChange = { replacement = it },
+                isRegex = isRegex,
+                onIsRegexChange = { isRegex = it },
+                scope = scope,
+                onScopeChange = { scope = it },
+                bookId = initialDraft.bookId,
+                matchSimplified = initialDraft.matchSimplified,
+                sampleText = sampleText,
+                onSampleChange = { sampleText = it },
                 sampleResult = state.sampleResult,
                 patternError = state.patternError,
-                onChange = viewModel::updateDraft,
-                onSampleChange = viewModel::updateSample,
             )
             // 放在面板内容里，「放弃」才拿得到 dismiss()
             if (askDiscard) {
@@ -352,6 +394,7 @@ fun ReplaceRuleScreen(
                     text = "这条规则的改动还没保存，关掉就没了。",
                     confirmText = "放弃",
                     dismissText = "继续编辑",
+                    closeOnConfirm = true,
                     onConfirm = {
                         askDiscard = false
                         discarding = true
@@ -385,6 +428,7 @@ fun ReplaceRuleScreen(
             text = "支持 Inkwell 与阅读（Legado）格式的净化规则链接，阅读分享出来的链接也行",
             confirmText = "导入",
             confirmEnabled = importUrl.isNotBlank(),
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.importFromUrl(importUrl)
                 dismissUrlImport()
@@ -394,6 +438,8 @@ fun ReplaceRuleScreen(
                     value = importUrl,
                     onValueChange = { importUrl = it },
                     placeholder = "https://…/replaceRule.json",
+                    onDone = LocalDialogConfirm.current,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 )
             },
         )
@@ -406,6 +452,7 @@ fun ReplaceRuleScreen(
             title = "删除规则",
             text = "删除选中的 $count 条规则？网络书已缓存章节中的通用净化结果会保留，可在阅读菜单重新获取本章。",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmBatchDelete = false
                 viewModel.deleteSelected()
@@ -444,7 +491,7 @@ private fun RuleRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
             // 阅读页长按建的规则只对那一本书生效，列表里得看得出来，否则用户会纳闷「这条规则怎么在别的书里不管用」。
-            // 从前写在说明行最后，规则内容一长就被省略号吃掉了；挪到名字后面当标签（同订阅源的「网页」）
+            // 从前写在说明行最后，规则内容一长就被省略号吃掉了；挪到名字后面当标签
             if (rule.bookId.isNotEmpty()) InlineTag("本书专属", neutral = true)
         }
     }
@@ -495,17 +542,28 @@ private fun RuleRow(
  * 搜「正则」不该把开头那个类型标亮，它不是搜到这条的原因。
  */
 private fun ruleSummary(rule: ReplaceRuleEntity, query: String, accent: Color): AnnotatedString = buildAnnotatedString {
+    if (rule.scope.isNotBlank()) {
+        append("仅 ")
+        append(highlightMatches(rule.scope, query, accent))
+        append("  ·  ")
+    }
     append(if (rule.isRegex) "正则  " else "文本  ")
     append(highlightMatches(rule.pattern, query, accent))
     if (rule.replacement.isNotEmpty()) {
         append("  →  ")
         append(highlightMatches(rule.replacement, query, accent))
-    }
-    if (rule.scope.isNotBlank()) {
-        append("  ·  仅 ")
-        append(highlightMatches(rule.scope, query, accent))
+    } else {
+        append("  →  删除")
     }
 }
+
+private data class RulePreviewInput(
+    val pattern: String,
+    val replacement: String,
+    val isRegex: Boolean,
+    val matchSimplified: Boolean,
+    val sample: String,
+)
 
 /**
  * 规则表单，照 Miuix 示例 App 的底部面板排：输入框直接放在面板上、离两边 [cardMargin]（24dp）；开关装进一张卡；
@@ -513,12 +571,22 @@ private fun ruleSummary(rule: ReplaceRuleEntity, query: String, accent: Color): 
  */
 @Composable
 private fun Editor(
-    draft: ReplaceRuleEntity,
+    name: String,
+    onNameChange: (String) -> Unit,
+    pattern: String,
+    onPatternChange: (String) -> Unit,
+    replacement: String,
+    onReplacementChange: (String) -> Unit,
+    isRegex: Boolean,
+    onIsRegexChange: (Boolean) -> Unit,
+    scope: String,
+    onScopeChange: (String) -> Unit,
+    bookId: String,
+    matchSimplified: Boolean,
     sampleText: String,
+    onSampleChange: (String) -> Unit,
     sampleResult: String?,
     patternError: String?,
-    onChange: (ReplaceRuleEntity) -> Unit,
-    onSampleChange: (String) -> Unit,
 ) {
     // 输入框离面板边 cardMargin；卡外的字（试出来的结果）与输入框里的字、卡里的字对齐，再缩一档
     val field = Modifier.padding(horizontal = cardMargin())
@@ -527,23 +595,24 @@ private fun Editor(
         Modifier
             .fillMaxWidth()
             .heightIn(max = Dimens.sheetEditorMaxHeight)
-            .verticalScroll(rememberScrollState())
+            .pageScroll()
+            .verticalScroll(rememberScrollState(), overscrollEffect = null)
             // Miuix 面板铺到屏幕底、不替内容让导航栏：导航栏高度垫在滚动内容末尾（见 sheetBottomInset）
             .padding(bottom = Dimens.gapXXL + sheetBottomInset()),
         verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
     ) {
         // 标题在面板自带的标题行里（居中，左边 ×、右边 ✓），这里不再排一行
         AppFormField(
-            value = draft.name,
-            onValueChange = { onChange(draft.copy(name = it)) },
+            value = name,
+            onValueChange = onNameChange,
             label = "名称",
             modifier = field,
             placeholder = "留空则用规则内容代替",
             singleLine = true,
         )
         AppFormField(
-            value = draft.pattern,
-            onValueChange = { onChange(draft.copy(pattern = it)) },
+            value = pattern,
+            onValueChange = onPatternChange,
             label = "替换什么",
             modifier = field,
             singleLine = false,
@@ -551,8 +620,8 @@ private fun Editor(
             supportingText = patternError,
         )
         AppFormField(
-            value = draft.replacement,
-            onValueChange = { onChange(draft.copy(replacement = it)) },
+            value = replacement,
+            onValueChange = onReplacementChange,
             label = "替换成什么",
             modifier = field,
             placeholder = "留空即删除",
@@ -563,21 +632,26 @@ private fun Editor(
         SettingGroup {
             SwitchRow(
                 title = "使用正则表达式",
-                subtitle = if (draft.isRegex) "按正则匹配" else "按纯文本原样匹配",
-                checked = draft.isRegex,
-                onCheckedChange = { onChange(draft.copy(isRegex = it)) },
+                subtitle = if (isRegex) "按正则匹配" else "按纯文本原样匹配",
+                checked = isRegex,
+                onCheckedChange = onIsRegexChange,
                 position = SettingGroupPosition.Alone,
             )
         }
         AppFormField(
-            value = draft.scope,
-            onValueChange = { onChange(draft.copy(scope = it)) },
+            value = scope,
+            onValueChange = onScopeChange,
             label = "作用范围",
             modifier = field,
-            placeholder = "留空 = 所有来源；否则填来源名或域名，逗号分隔",
-            supportingText = if (draft.bookId.isEmpty())
-                "网络书已缓存的章节需在阅读菜单重新获取本章，才会应用通用规则的改动。"
-                else "本书专属规则会在阅读时应用，也对已缓存章节生效。",
+            placeholder = if (bookId.isEmpty()) "书名、来源名或域名，多个用逗号分隔" else "仅本书",
+            supportingText = buildString {
+                if (matchSimplified) append("按简体显示文本匹配，替换对应的原文。")
+                if (bookId.isEmpty()) {
+                    append("留空适用于所有书。EPUB 等本地书可填完整书名。网络书已缓存的章节需重新获取。")
+                } else {
+                    append("本书专属规则会在阅读时应用，也对已缓存章节生效。")
+                }
+            },
             singleLine = true,
         )
 

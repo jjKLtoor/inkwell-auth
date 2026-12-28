@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.CardViewport
@@ -31,8 +32,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.sheetBottomInset
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -40,7 +39,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * 从顶栏标题的下拉菜单搬到底部 —— 书源数量没有上限（导入书源包的用户动辄几十上百个可发现源），
  * 下拉菜单平铺长列表既没法搜、又从屏幕左上展开够不着。面板形态与阅读器「换源」一致，
- * 入口则是书架隐藏区那种底部玻璃胶囊（[ExploreScreen] 的 SourceCapsule）：开面板与点选项都在拇指区。
+ * 入口是发现页签底部的玻璃胶囊（[ExploreSourceCapsule]）。
  *
  * 分区与搜索态：
  * - 无搜索词：「最近」置顶（最近用过的源，新→旧，含当前）+「全部书源」（其余）。都按内容列表规范进卡片，
@@ -188,7 +187,7 @@ private fun SourceRow(
         trailingContent = if (selected) {
             {
                 Icon(
-                    MiuixIcons.Basic.Check,
+                    AppIcons.Ok,
                     contentDescription = null,
                     modifier = Modifier.size(Dimens.iconSm),
                 )

@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -36,13 +37,14 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 内容列表行的统一层：书架 / 搜索 / 书源 / RSS / 设置 / 目录 / 选择面板……凡是「一列可点行」都走这里，
+ * 内容列表行的统一层：书架 / 搜索 / 书源 / 设置 / 目录 / 选择面板……凡是「一列可点行」都走这里，
  * 避免各页手搓 `Row + clickable` 导致形状、选中色、密度对不齐。
  *
  * **为什么不直接用 Miuix `BasicComponent`**：它没有长按（书架、书源管理的多选靠长按进入），
@@ -118,25 +120,6 @@ object ContentListDefaults {
         )
     }
 
-    /**
-     * 关着的条目（关掉的订阅源）：字淡到和禁用一样，但行**照样能点、能长按**。
-     * 别拿 `enabled = false` 冒充 —— 那会连点击、长按一起关掉：关着的源点不开，也长按不进多选，
-     * 筛出「已禁用」想一口气删掉时一行都选不上。
-     */
-    @Composable
-    @ReadOnlyComposable
-    fun dimmedColors(): ContentListColors {
-        val base = colors()
-        return ContentListColors(
-            containerColor = base.containerColor,
-            selectedContainerColor = base.selectedContainerColor,
-            contentColor = base.contentColor.let { it.copy(alpha = it.alpha * DISABLED_ALPHA) },
-            selectedContentColor = base.selectedContentColor,
-            supportingColor = base.supportingColor.let { it.copy(alpha = it.alpha * DISABLED_ALPHA) },
-            selectedSupportingColor = base.selectedSupportingColor,
-        )
-    }
-
     /** 标题字号：照 Miuix `BasicComponent` 的标题（headline1 = 17sp，Medium） */
     val titleStyle: TextStyle
         @Composable @ReadOnlyComposable
@@ -156,7 +139,7 @@ object ContentListDefaults {
      * 默认内边距：四周 16dp，就是 Miuix `BasicComponent` 的 `InsideMargin` —— 和同一张卡里的 Miuix 原生行
      * （设置行、开关行）一样宽松。单行的行由 [Dimens.listItemMinHeight] 撑到 56dp，两三行字的行上下各留 16dp。
      *
-     * 从前默认是上下 4dp（M3 时代 `ListItem` 的密度）：单行看不出来，两三行的行（书源、净化规则、订阅文章）
+     * 从前默认是上下 4dp（M3 时代 `ListItem` 的密度）：单行看不出来，两三行的行（书源、净化规则）
      * 字贴着行的上下沿，一张卡里的行挤成一片，和旁边设置页的卡一比就是两套东西。
      */
     val DefaultPadding: PaddingValues = PaddingValues(
@@ -194,7 +177,7 @@ class ContentListColors(
     val selectedSupportingColor: Color,
 )
 
-/** 普通可点行（搜索结果、RSS、换源候选……） */
+/** 普通可点行（搜索结果、换源候选……） */
 @Composable
 fun ContentListItem(
     onClick: () -> Unit,
@@ -366,6 +349,7 @@ fun ContentListItem(
  * - **读过的**（[read]）：字换成说明小字那一档（`onSurfaceVariantSummary`，卡上对比度仍 ≥ 4.5:1），读屏补一句「已读」。
  * - **48dp 高**（[ContentListDefaults.CompactPadding]）：目录是单行的长列表，内容行默认的 56dp 放在这里一屏少两三章。
  * - [highlight]：搜索章节时，章名里命中的字标强调色。
+ * - [titleIndent]：章节层级缩进只加在章名上，高亮和行尾仍以整行为基准。
  */
 @Composable
 fun ChapterListItem(
@@ -376,34 +360,59 @@ fun ChapterListItem(
     enabled: Boolean = true,
     read: Boolean = false,
     highlight: String? = null,
+    titleIndent: Dp = 0.dp,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
+    val scheme = MiuixTheme.colorScheme
     val dimmed = read && !selected
-    val accent = MiuixTheme.colorScheme.primary
-    val text = remember(title, highlight, accent) { highlightMatches(title, highlight, accent) }
-    ContentListItem(
-        selected = selected,
-        onClick = onClick,
-        modifier = if (dimmed) modifier.semantics { stateDescription = "已读" } else modifier,
-        enabled = enabled,
-        contentPadding = ContentListDefaults.CompactPadding,
-        minHeight = Dimens.touchTarget,
-        trailingContent = if (selected) {
-            { Text("在读", style = MiuixTheme.textStyles.footnote1, fontWeight = FontWeight.Medium) }
-        } else {
-            trailingContent
-        },
-        content = {
+    val alpha = if (enabled) 1f else DISABLED_ALPHA
+    val summary = if (selected) scheme.onTertiaryContainer else scheme.onSurfaceVariantSummary
+    val titleColor = when {
+        dimmed -> scheme.onSurfaceVariantSummary
+        selected -> scheme.onTertiaryContainer.copy(alpha = scheme.onTertiaryContainer.alpha * alpha)
+        else -> scheme.onSurfaceContainer.copy(alpha = scheme.onSurfaceContainer.alpha * alpha)
+    }
+    val weight = if (selected) FontWeight.Bold else FontWeight.Normal
+    val styles = MiuixTheme.textStyles
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (selected) Modifier.selectionBlock(scheme.tertiaryContainer) else Modifier)
+            .semantics {
+                this.selected = selected
+                if (dimmed) stateDescription = "已读"
+            }
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = Dimens.touchTarget)
+            .padding(ContentListDefaults.CompactPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 单行章名直接参与 Row 测量。无搜索时使用 String 文本节点，减少首屏逐行创建的工作。
+        val titleModifier = Modifier.weight(1f)
+            .then(if (titleIndent == 0.dp) Modifier else Modifier.padding(start = titleIndent))
+        if (highlight.isNullOrBlank()) {
             Text(
-                text,
-                style = MiuixTheme.textStyles.body2,
-                color = if (dimmed) MiuixTheme.colorScheme.onSurfaceVariantSummary else LocalContentColor.current,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                title, titleModifier, color = titleColor, style = styles.body2, fontWeight = weight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-        },
-    )
+        } else {
+            val text = remember(title, highlight, scheme.primary) { highlightMatches(title, highlight, scheme.primary) }
+            Text(
+                text, titleModifier, color = titleColor, style = styles.body2, fontWeight = weight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected || trailingContent != null) {
+            val color = summary.copy(alpha = summary.alpha * alpha)
+            Box(Modifier.padding(start = Dimens.gapL), contentAlignment = Alignment.CenterEnd) {
+                if (selected) {
+                    Text("在读", color = color, style = styles.footnote1, fontWeight = FontWeight.Medium)
+                } else if (trailingContent != null) {
+                    CompositionLocalProvider(LocalContentColor provides color, content = trailingContent)
+                }
+            }
+        }
+    }
 }
 
 /** 章名里每一处 [query]（不分大小写）标成 [color]、加粗一档；[query] 为空就原样返回 */

@@ -1,6 +1,7 @@
 package com.radium.inkwell.data.db.entity
 
 import androidx.room3.Entity
+import kotlin.math.abs
 
 @Entity(tableName = "chapter", primaryKeys = ["bookId", "index"])
 data class ChapterEntity(
@@ -21,6 +22,15 @@ data class ChapterEntity(
     val variable: String = "",
 )
 
+/** 同一 URL 可能挂在多章。优先保留目录里的标题和变量，再按原序号就近匹配。 */
+internal fun ChapterEntity.closestWithSameUrl(chapters: List<ChapterEntity>, nearIndex: Int): ChapterEntity? {
+    if (url == null) return null
+    return chapters.asSequence().filter { it.url == url }.minWithOrNull(
+        compareBy<ChapterEntity> { it.title != title || it.variable != variable }
+            .thenBy { abs(it.index - nearIndex) },
+    )
+}
+
 /**
  * 阅读页盯目录用的投影：[ChapterEntity] 去掉书 id 和本地书的字节偏移。
  * 留下的够两件事 —— 目录面板（序号、标题、缓存标记），和判断目录结构变没变（地址、标题、变量，同 sameReadingToc）。
@@ -33,3 +43,6 @@ data class TocRow(
     val variable: String,
     val isCached: Boolean,
 )
+
+/** 书籍详情目录只展示章名、阅读位置和缓存数量。 */
+data class DetailChapter(val index: Int, val title: String, val isCached: Boolean)

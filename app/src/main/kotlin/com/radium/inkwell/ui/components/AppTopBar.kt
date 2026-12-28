@@ -38,9 +38,6 @@ import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.SelectAll
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -190,7 +187,7 @@ fun ToolbarTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         modifier = modifier,
-        fontSize = MiuixTheme.textStyles.title3.fontSize,
+        style = MiuixTheme.textStyles.title3,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -257,13 +254,13 @@ internal fun SelectionToolbar(
     AppToolbar(
         navigationIcon = {
             AppIconButton(onClick = onExit) {
-                Icon(MiuixIcons.Close, contentDescription = "退出多选")
+                Icon(AppIcons.Close, contentDescription = "退出多选")
             }
         },
         containerColor = containerColor,
         actions = {
             AppIconButton(onClick = onSelectAll) {
-                Icon(MiuixIcons.SelectAll, contentDescription = "全选")
+                Icon(AppIcons.SelectAll, contentDescription = "全选")
             }
         },
         bottomContent = bottomContent,

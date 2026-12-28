@@ -10,6 +10,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.core.source.SourceSessionKey
+import com.radium.inkwell.core.source.sourceOrigin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -20,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +29,22 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class SourceLoginSessionsTest {
+    @Test
+    fun storedWebLoginIsDisabledWhenProfilesAreUnavailable() {
+        assumeFalse(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val sessions = SourceLoginSessions(context)
+        val id = UUID.randomUUID().toString()
+        val url = "https://login.example.test/".toHttpUrl()
+        sessions.write(id, SourceSessionKey.WEB_ORIGINS, "[\"${url.sourceOrigin()}\"]")
+        try {
+            assertFalse(sessions.hasWebLogin(id, url))
+            assertNull(sessions.webCookies(id, url))
+        } finally {
+            sessions.writeAll(id, mapOf(SourceSessionKey.WEB_ORIGINS to null, SourceSessionKey.WEB_USER_AGENTS to null))
+        }
+    }
+
     @Test
     fun changingSourceSettingsForgetsTheLastSearchOrigin() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -110,13 +128,14 @@ class SourceLoginSessionsTest {
             withContext(Dispatchers.Main) {
                 webView.destroy()
                 val profiles = ProfileStore.getInstance()
+                // 当前进程加载过的 Profile 可能仍在使用，不能立即删除。清空这次样本的
+                // Cookie，空 Profile 由下次启动的 SourceLoginSessions.prune 回收。
                 for (name in listOf(firstProfile, secondProfile)) {
-                    try {
-                        profiles.deleteProfile(name)
-                    } catch (error: IllegalStateException) {
-                        // Chromium 可能保留已加载 profile 到进程退出。合成会话已上面清空，保留调用断言结果。
-                        if (!error.message.orEmpty().contains("in-use profile")) throw error
-                    }
+                    val manager = profiles.getProfile(name)?.cookieManager ?: continue
+                    val cleared = CompletableDeferred<Unit>()
+                    manager.removeAllCookies { cleared.complete(Unit) }
+                    withTimeout(5_000) { cleared.await() }
+                    assertTrue(manager.getCookie(url.toString()).isNullOrEmpty())
                 }
             }
         }

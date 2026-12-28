@@ -8,6 +8,7 @@ import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.paginate.Paginator
+import com.radium.inkwell.reader.paginate.TableCellBox
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.selectWordAt
 import kotlin.test.Test
@@ -209,6 +210,37 @@ class ScrollPageMathTest {
         assertEquals(92f, scrollPageHeight(page), 0.01f)
     }
 
+    @Test
+    fun `滚动惯性和图片水合复用页高且重排后不沿用旧值`() {
+        val row = TableCellBox(0f, 60f, 100f, 6f, isHeader = false)
+        val content = listOf(
+            PageItem.TextSlice(1, 0, 1, 26f, 60f, isTitle = false, tableCell = row),
+            // 最后一项是行内图，底边仍以表格为准。
+            PageItem.ImageBox(1, "inline", 10f, 30f, 20f, 20f, bitmapKey = -1),
+        )
+        var reads = 0
+        val items = object : AbstractList<PageItem>() {
+            override val size get() = content.size
+            override fun get(index: Int): PageItem {
+                reads++
+                return content[index]
+            }
+        }
+        val spec = PageSpec(1, 2, items, 0, 8, trailingGapPx = 12f)
+        val page = RenderablePage(spec, emptyMap())
+        assertEquals(0, reads)
+        val height = scrollPagePlacements(page, null, null).single().height
+        assertEquals(132f, height)
+        val reloaded = RenderablePage(spec, emptyMap(), failedImages = setOf(-1))
+        repeat(240) {
+            assertEquals(height, scrollPageHeight(page))
+            assertEquals(height, scrollPageHeight(reloaded))
+        }
+        assertEquals(items.size, reads)
+        assertEquals(124f, scrollPageHeight(RenderablePage(spec.copy(trailingGapPx = 4f), emptyMap())))
+        assertEquals(0f, scrollPageHeight(RenderablePage(spec.copy(items = emptyList()), emptyMap())))
+    }
+
     /**
      * 端到端：真分页 → 滚动拼页。段尾断页处，下一页首段离上一段末行的距离必须等于页内段距 ——
      * 从前只量到末行的底，两段直接贴在一起。
@@ -288,5 +320,20 @@ class ScrollPageMathTest {
         assertEquals("next", wordAt(y = 49f, scrollOffset = -20f))
         assertNull(placements.pageAt(y = 19f, layout, scrollOffset = 20f))
         assertNull(placements.pageAt(y = 80f, layout, scrollOffset = 20f))
+    }
+
+    @Test
+    fun `短章尾后接上下一章且保持当前页位置`() {
+        fun page(chapter: Int, index: Int, height: Float) = RenderablePage(
+            PageSpec(chapter, index, listOf(PageItem.ImageBox(1, "image", 0f, 0f, 50f, height)), 0, 0),
+            measured = emptyMap(),
+        )
+        val current = page(0, 0, 100f)
+        val shortTail = page(0, 1, 20f)
+        val nextChapter = page(1, 0, 80f)
+        val placements = scrollPagePlacements(current, null, shortTail, nextChapter)
+
+        assertEquals(listOf(current, shortTail, nextChapter), placements.map { it.page })
+        assertEquals(listOf(0f, 100f, 120f), placements.map { it.offsetY })
     }
 }

@@ -4,14 +4,14 @@
 
 [安卓 APK 官方下载](https://book.skylark.run/android) · [TXT 和 EPUB 离线朗读教程](https://book.skylark.run/guide/read-aloud)
 
-![platform](https://img.shields.io/badge/Android-13%2B%20(minSdk%2033)-3DDC84?logo=android&logoColor=white)
+![platform](https://img.shields.io/badge/Android-11%2B%20(minSdk%2030)-3DDC84?logo=android&logoColor=white)
 [![web](https://img.shields.io/badge/Web-book.skylark.run-111111)](https://book.skylark.run)
-![kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white)
+![kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![compose](https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4)
 ![license](https://img.shields.io/badge/License-MIT-blue)
 [![release](https://img.shields.io/github/v/release/radiumCN/inkwell?display_name=tag)](https://github.com/radiumCN/inkwell/releases)
 
-Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号即可本地阅读、没有推送。排版引擎全自绘、进度以「章节 + 章内偏移」为真身，改字号也不丢位置；书架、进度与用户配置可通过 WebDAV 单文件同步，本地书原文件可手动备份。另有[网页版](https://book.skylark.run)，使用书架与阅读需先登录注册，与 App 填同一套 WebDAV 即可同步。**默认不内置任何第三方内容或访问规则**；规则如需使用，均由用户自行导入并对其合法性负责（见下方免责声明）。
+Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号即可本地阅读、没有推送。排版引擎全自绘、进度以「章节 + 章内偏移」为真身，改字号也不丢位置；书架、进度与用户配置可通过 WebDAV 同步，本地书原文件可手动备份。另有[网页版](https://book.skylark.run)，使用书架与阅读需先登录注册，与 App 填同一套 WebDAV 即可同步。**默认不内置任何第三方内容或访问规则**；规则如需使用，均由用户自行导入并对其合法性负责（见下方免责声明）。
 
 ## ✨ 功能特性
 
@@ -19,6 +19,8 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - 四种翻页：仿真（贝塞尔卷页 + 背面镜像 + 折线阴影）/ 覆盖 / 平移 / 无动画，拖拽跟手、按位移与速度裁决提交或回滚，左右点击与音量键复用同一动画。
 - 自绘排版引擎：Canvas + `TextMeasurer` 分页，测量产出的 `TextLayoutResult` 即渲染对象，机制上杜绝分页溢出。
 - 进度真身为 `(章节索引, 章内字符偏移)`，页码只是当前排版下的投影 —— 换字号 / 字体 / 屏幕都不丢位置。
+- 点阅读菜单右上角的书签图标可记下当前位置，也可长按选中文字后点「书签」保存摘录。在「目录 → 书签」里按章节名或摘录搜索，点一条即可回到原文。书签只保存在本机，暂不随 WebDAV 同步。
+- 在阅读设置「更多 → 文字」中开启「对白高亮」，可用变色、波浪线或两者叠加来突出同一段内成对引号中的文字。点「对白颜色」可自动配色，也可用快捷色、调色盘或六位色号自定义。换纸时会按需调整明暗，保留所选色号。默认关闭。
 - 字体：四款系统预设（默认 / 衬线 / 无衬线 / 等宽），也可导入 TTF / OTF 字体（字体文件只存在本机，不上云）。
 - 排版：字号、行距、段距、字距、首行缩进、两端对齐、标题与边距均可调；常用组合可存成「排版方案」一键切换，随 WebDAV 同步。纸色按日 / 夜各记一套，不进方案。
 - 阅读记录：只算翻页之间的时间，统计今日 / 本周 / 今年 / 累计时长、连续天数、每日热力图与今年读得最多的书；多台设备的时长随 WebDAV 合在一起。
@@ -27,6 +29,7 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 
 **书架与规则**
 - 本地导入 txt / EPUB / MOBI(AZW3)，与经用户规则加载的内容统一为 `ContentElement` 段落流，一套引擎渲染；同名同作者的本地书不会重复入库。
+- 在聊天应用或文件管理器中选择「用其他应用打开 → Inkwell」。JSON 来源文件会先显示导入预览，TXT、EPUB、MOBI、AZW 和 AZW3 书籍可选择「导入并阅读」。
 - 文件夹导入可按完整目录路径分组；可开启授权目录自动扫描，回到应用时导入新文件。在书架「＋ → 自动扫描目录」管理、暂停、移除或立即扫描，移除目录保留已导入书籍。扫描上限为 10000 本、32 层，达到上限会明确提示。
 - 本地书默认显示正文图片，在线书默认关闭，两者分别记忆；在阅读设置「更多 → 正文显示图片」调整，长按图片查看大图。
 - 「设置 → 外观 → 退出前确认」可开启书架首页返回桌面前的确认，默认关闭。
@@ -36,13 +39,15 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - 目录刷新：书架下拉可检查更新、显示最新章节与未读提示。
 - 离线缓存：网络书可缓存往后 50 章、到最后一章或全本，离开详情页照常进行，已缓存的章自动跳过。
 - 主题可「跟随壁纸」取色；书籍详情页按封面换强调色。
-- 分组筛选、书内 / 全局搜索、可开关的发现入口（仅在用户已导入相应规则时可用）。
+- 一本书可以加入多个分组。长按书封选择「设置分组」，或在多选后点「分组」，只改变勾选过的分组。支持书内和全局搜索。「发现」在搜索页内，外观设置开启入口且有已启用的来源支持发现时显示。
+- 从「阅读」迁移时，先在原应用备份中勾选书架，按需勾选来源。在 Inkwell 书架点「＋ → 从『阅读』迁移」，选择 ZIP，检查分组和进度后确认。仅导入文本小说，不迁移账号、登录状态或章节缓存。没有书的空组和自定义组序不会迁移。
+- 本地书需选择包含原文件的文件夹，重名文件可改选更小的目录。多本书匹配到同一文件时会跳过这些书。网络书第一次阅读时获取目录，缺少对应来源时可在阅读页点「换源」，手动选择同类型的可用来源。只有在信任备份的情况下才开启「导入所需来源」。
+- 同一本书再次迁移会合并分组，保留已有阅读进度。仅试读过、已移出或已删除的网络书默认不勾选，勾选后会加入书架。
 - 长按书籍弹出操作面板（详情 / 分组 / 删除等）；面板内可进入多选，批量删除、分组或隐藏。
 - 私密书架：可选生物识别 / 密码保护的隐藏分区，入口本身不可见（长按书架标题进入）。
-- RSS 订阅：导入订阅源、浏览文章列表与正文。
 
 **同步与维护**
-- WebDAV 单文件（`inkwell/backup.json.gz`）增量同步，字段级 Last-Write-Wins 合并（进度按 `readAt`、元数据按 `updatedAt`）；凭据经系统密钥库加密存放。
+- WebDAV 按字段合并书架和阅读进度（进度按 `readAt`、元数据按 `updatedAt`）。官方服务使用 `inkwell/backup.json.gz` 作为主备份，并在有简体匹配规则时单独保存 `inkwell/backup-simplified-rules-v1.json.gz`，供旧版回写后恢复匹配词。凭据经系统密钥库加密存放。
 - Android 可将选中的本地书原文件手动备份至 `inkwell/books/`。换机后先同步书架，再恢复原文件即可接着读。官方同步页显示账号已用空间和总配额。
 - [网页版](https://book.skylark.run)（需登录注册）：书架、来源与阅读；与 App 共用同一套 WebDAV，读写同一份备份文件。
 - 设置页直接显示上次同步时间；自动同步失败时写明原因。
@@ -58,17 +63,19 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 | `:reader` | 阅读排版引擎：Canvas 自绘 + `TextMeasurer` 分页；测量层抽象为接口，分页算法纯 Kotlin 可测 |
 | `:app` | Compose UI、Room、DataStore、导航、DI（Koin）、同步 |
 
-技术栈：Kotlin 2.3 · Jetpack Compose · Room · Koin · OkHttp · Jsoup · Rhino · kotlinx.serialization。
+技术栈：Kotlin 2.5.0 · Jetpack Compose · Room · Koin · OkHttp · Jsoup · Rhino · kotlinx.serialization。
 
 ## 🔨 构建
 
 ```bash
-# 需要 JDK 21 与 Android SDK (platform 36+, build-tools 与 compileSdk 对齐)
+# 需要 JDK 21 和 Android SDK Platform 37.2（platforms;android-37.2）
 ./gradlew assembleDebug   # 产出 app/build/outputs/apk/debug/app-debug.apk
 ./gradlew test            # 全部 JVM 单元测试
 ```
 
 在 `local.properties` 配置 `sdk.dir=<Android SDK 路径>`。正式签名从环境变量注入（CI 用），本地未配置时自动回落 debug 签名。
+
+[Miuix 组件审计与瘦身方案](docs/performance/2026-12-miuix-size.md)记录了控件选型、旧版订阅数据兼容、APK 体积对照与复现命令。
 
 ## 🎨 核心设计
 
@@ -126,10 +133,9 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - JS 规则（`<js>` / `@js:` / 部分 `{{表达式}}`），由 Rhino 执行；引擎带沙箱与超时，禁止访问本地私网等危险能力。列表规则可以写成「脚本 + 尾规则」（`<js>…</js>` 换行接 CSS / XPath / JSONPath），尾规则在脚本的产物上取节点
 - 脚本里常用的加解密与签名：`java.createSymmetricCrypto`（AES / DES / DESede）、`aes*` / `des*`、`HMacHex` / `HMacBase64`；直接调 JDK 的写法（`JavaImporter` / `Packages`）只给 Base64（含 `android.util.Base64`）、Cipher 与密钥规格这几样替身，不开放其他 Java 类
 - 脚本里直接用 Jsoup（`org.jsoup.Jsoup.parse` / `parseBodyFragment` / `connect`、`Parser.xmlParser()`、`new TextNode(…)`）：同样是替身，方法照 Jsoup 的 Element / Elements；一组元素能当数组用（下标、`length`、`toArray().map`、`forEach`）；`Jsoup.connect` 经来源脚本的网络出口发出
-- 脚本里的网络与内容：`java.ajax` / `connect` / `ajaxAll`（一组并发抓取）；`java.get` / `post` / `head` 同阅读不跟随重定向，响应可读 `header` / `cookies` / `raw().request().url()`；`java.setContent` 换一份内容再 `getString`；订阅源的规则脚本同样能发请求
+- 脚本里的网络与内容：`java.ajax` / `connect` / `ajaxAll`（一组并发抓取）；`java.get` / `post` / `head` 同阅读不跟随重定向，响应可读 `header` / `cookies` / `raw().request().url()`；`java.setContent` 换一份内容再 `getString`
 - 其他常用接口：`java.toNumChapter`、`java.t2s` / `s2t`（繁简转换用系统 ICU）、`source` 的登录信息（`getLoginInfoMap` 等；不做登录界面，没登录过为空，脚本 `putLoginHeader` 存下的请求头只在进程内、之后这个来源的请求都带上）
-- 源级 `header` 的 JSON 写法与脚本写法（`@js:` / `<js>`，每次请求现跑），订阅源同样；阅读自用的 `proxy` 头不发给站点
-- 订阅源地址的 `webView` 选项：交给内置 WebView 渲染，渲染不出来退回直接抓取
+- 源级 `header` 的 JSON 写法与脚本写法（`@js:` / `<js>`，每次请求现跑）；阅读自用的 `proxy` 头不发给站点
 - POST 搜索（`searchUrl` 的 method/body/charset 选项，含字符集编码选项）
 - `exploreUrl` 发现页（`名称::url` 格式）、`concurrentRate` 限速、倒序目录（`-` 前缀）
 - 规则集读得宽：`ruleSearch` 等写成 JSON 字符串的解开再读，写成 `[]` 之类的当没写，不连累整个来源导入失败
@@ -144,6 +150,14 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - **Release 正文取自 tag 注解本身**，且应用内更新弹窗按**纯文本**渲染 —— tag 注解请写纯文本、不要用 Markdown。
 - 稳定版 tag 注解结尾加一行 `安卓 APK 官方下载 https://book.skylark.run/android`，让 GitHub Release 和应用内更新说明都能指向官网。
 - 带 `-` 后缀的 tag（如 `v0.1.9-beta.7`）会标为预发布，只推测试渠道。
+
+## ☕ 赞赏支持
+
+Inkwell 免费开源、无广告。如果这个项目对你有帮助，欢迎自愿赞赏支持后续开发与维护。
+
+<p align="center">
+  <img src="docs/assets/sponsor-qr.png" width="260" alt="微信赞赏码" />
+</p>
 
 ## ⚠️ 用户协议与免责声明
 

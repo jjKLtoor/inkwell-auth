@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.LocalFolderScanner
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -40,6 +41,7 @@ import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
+import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.cardMargin
@@ -48,13 +50,10 @@ import com.radium.inkwell.ui.components.pageScroll
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 「导入本地书」的两条路：选文件（系统选文件页，可多选）、选文件夹（连同子文件夹找出所有的书，见 [FolderImportSheet]）。
+ * 选择文件、扫描目录或迁移「阅读」备份。
  *
  * 书架顶栏的「＋」、空书架的「导入本地书」、首次打开的欢迎页都弹这一份，和各自的按钮放进同一个 Box、从按钮上弹出来。
  */
@@ -64,6 +63,7 @@ internal fun ImportBooksMenu(
     onDismiss: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickBackup: () -> Unit,
     onManageFolders: () -> Unit,
 ) {
     AppDropdownMenu(
@@ -87,6 +87,11 @@ internal fun ImportBooksMenu(
                 summary = "把文件夹里的书都找出来（含子文件夹）",
             ),
             AppMenuItem("自动扫描目录", onClick = { onDismiss(); onManageFolders() }, summary = "管理授权目录、暂停或立即扫描"),
+            AppMenuItem(
+                "从「阅读」迁移",
+                summary = "选择含书架、分组和进度的 ZIP 备份",
+                onClick = { onDismiss(); onPickBackup() },
+            ),
         ),
     )
 }
@@ -112,7 +117,7 @@ internal fun FolderImportSheet(
         title = "导入文件夹",
         startAction = {
             AppIconButton(onClick = { dismiss() }) {
-                Icon(MiuixIcons.Close, contentDescription = "关闭")
+                Icon(AppIcons.Close, contentDescription = "关闭")
             }
         },
     ) {
@@ -186,8 +191,10 @@ private fun FolderBookList(
                 AppTextButton(if (all) "全不选" else "全选", onClick = { onSelectAll(!all) })
             }
         }
-        // 视口裁成卡的圆上角：一滚，顶上切过的是卡中间的行，不裁的话卡顶是一刀直线（见 CardViewport）
-        CardViewport(Modifier.padding(top = Dimens.gapS).heightIn(max = listMax)) {
+        CardViewport(
+            modifier = Modifier.weight(1f, fill = false).padding(top = Dimens.gapS).heightIn(max = listMax),
+            clipBottom = true,
+        ) {
             LazyColumn(modifier = Modifier.pageScroll(), overscrollEffect = null) {
                 groups.forEach { (folder, books) ->
                     item(key = "h:$folder") {
@@ -289,27 +296,43 @@ internal fun WatchedFoldersSheet(
     onDismiss: () -> Unit,
 ) {
     AppBottomSheet(onDismissRequest = onDismiss, title = "自动扫描目录") {
-        LazyColumn(Modifier.heightIn(max = Dimens.sheetListMaxHeight)) {
-            if (folders.isEmpty()) item {
-                SettingFootnote("还没有自动扫描目录。选择文件夹导入时开启「自动扫描此目录」。")
-            }
-            itemsIndexed(folders, key = { _, folder -> folder.uri }) { _, folder ->
-                SettingGroup {
-                    SwitchRow(
-                        title = folder.name,
-                        subtitle = folder.status,
-                        checked = folder.enabled,
-                        onCheckedChange = { onToggle(folder.uri, it) },
-                        position = SettingGroupPosition.Alone,
-                    )
-                    AppTextButton("移除目录（保留已导入的书）", onClick = { onRemove(folder.uri) })
+        Column(Modifier.fillMaxWidth()) {
+            CardViewport(
+                modifier = Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight),
+                clipBottom = true,
+            ) {
+                LazyColumn(modifier = Modifier.pageScroll(), overscrollEffect = null) {
+                    if (folders.isEmpty()) item {
+                        SettingFootnote("还没有自动扫描目录。选择文件夹导入时开启「自动扫描此目录」。")
+                    }
+                    itemsIndexed(folders, key = { _, folder -> folder.uri }) { _, folder ->
+                        SettingGroup {
+                            SwitchRow(
+                                title = folder.name,
+                                subtitle = folder.status,
+                                checked = folder.enabled,
+                                onCheckedChange = { onToggle(folder.uri, it) },
+                                position = SettingGroupPosition.First,
+                            )
+                            SettingRow(
+                                title = "移除目录（保留已导入的书）",
+                                destructive = true,
+                                onClick = { onRemove(folder.uri) },
+                                position = SettingGroupPosition.Last,
+                            )
+                        }
+                    }
+                    item {
+                        SettingFootnote("只扫描授权目录，回到应用时查找新书。暂停或移除目录不删除书籍与阅读进度。")
+                    }
                 }
             }
-            item {
-                SettingFootnote("只扫描授权目录，回到应用时查找新书。暂停或移除目录不删除书籍与阅读进度。")
-            }
+            PrimaryButton(
+                text = if (scanning) "正在扫描…" else "立即扫描",
+                onClick = onScan,
+                enabled = !scanning && folders.any { it.enabled },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM),
+            )
         }
-        PrimaryButton(text = if (scanning) "正在扫描…" else "立即扫描", onClick = onScan, enabled = !scanning && folders.any { it.enabled },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM))
     }
 }

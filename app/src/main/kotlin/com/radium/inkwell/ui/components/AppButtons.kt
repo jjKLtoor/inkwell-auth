@@ -1,20 +1,20 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import com.radium.inkwell.ui.theme.AppShapes
@@ -23,12 +23,8 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.foundation.clickable
-import top.yukonga.miuix.kmp.squircle.squircleClip
 
 /**
  * 主按钮：Miuix 实心强调色按钮（`buttonColorsPrimary`），带加载态。
@@ -58,10 +54,10 @@ fun PrimaryButton(
 }
 
 /**
- * 次按钮：Miuix 默认的浅灰实心按钮（`buttonColors`，底是 `secondaryVariant`）。
+ * 次按钮：Miuix 默认的浅灰实心按钮（`buttonColors`，底是 `secondaryVariant`）；
+ * 在磨砂玻璃对话框内自动切换为提亮半透玻璃胶囊配细亮边。
  *
- * HyperOS 没有描边按钮 —— 对话框里「取消 | 确定」就是一灰一彩两块实心。M3 时代这里是 OutlinedButton，
- * 换过来之后一排按钮里不会再夹一圈描边。
+ * 对话框里与 [PrimaryButton] 并排使用，分别对应取消和确认。
  */
 @Composable
 fun SecondaryButton(
@@ -71,12 +67,28 @@ fun SecondaryButton(
     enabled: Boolean = true,
     loading: Boolean = false,
 ) {
+    val glass = LocalPopupGlass.current
+    val colors = if (glass != null) {
+        ButtonDefaults.buttonColors(
+            color = glass.pillButtonColor,
+            disabledColor = glass.pillButtonColor.copy(alpha = glass.pillButtonColor.alpha * DISABLED_ALPHA),
+            contentColor = MiuixTheme.colorScheme.onSurface,
+            disabledContentColor = MiuixTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA),
+        )
+    } else {
+        ButtonDefaults.buttonColors()
+    }
+    val decorated = if (glass != null) {
+        modifier.squircleOverlayBorder(Dimens.strokeThin, glass.pillButtonBorder, ButtonDefaults.CornerRadius)
+    } else {
+        modifier
+    }
     Button(
         onClick = onClick,
         enabled = enabled && !loading,
         minHeight = Dimens.buttonMinHeight,
-        colors = ButtonDefaults.buttonColors(),
-        modifier = modifier,
+        colors = colors,
+        modifier = decorated,
     ) {
         ButtonContent(text, loading)
     }
@@ -111,6 +123,29 @@ fun AppIconButton(
         BarButtonSlot(group, onClick, modifier, enabled, tint, backgroundColor, content)
         return
     }
+    val sheetGlassAction = LocalSheetGlassActionStyle.current
+    if (sheetGlassAction != null && backgroundColor == Color.Unspecified) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(Dimens.barButton)
+                    .clip(CircleShape)
+                    .background(sheetGlassAction.actionCircleColor)
+                    .border(Dimens.strokeThin, sheetGlassAction.actionCircleBorder, CircleShape),
+            )
+            IconButton(
+                onClick = onClick,
+                modifier = modifier,
+                enabled = enabled,
+                backgroundColor = Color.Unspecified,
+                minWidth = Dimens.touchTarget,
+                minHeight = Dimens.touchTarget,
+            ) {
+                CompositionLocalProvider(LocalContentColor provides tint, content = content)
+            }
+        }
+        return
+    }
     IconButton(
         onClick = onClick,
         modifier = modifier,
@@ -128,7 +163,7 @@ fun AppIconButton(
  *
  * 二十来个页面从前一字不差地重复「IconButton + ArrowBack + contentDescription 返回」，
  * 抄漏一处就少一个读屏名字。收成一个组件后，无障碍名称和 RTL 镜像只有一个地方能写错。
- * 图标用 Miuix 的 [MiuixIcons.Back]（HyperOS 那条细线箭头），它不会自动镜像，RTL 下这里自己翻。
+ * 图标用 Miuix 的 [AppIcons.Back]（HyperOS 那条细线箭头），它不会自动镜像，RTL 下这里自己翻。
  * 在顶栏里是一枚玻璃圆（见 [AppIconButton]）；面板二级页标题行（`SheetPageHeader`）里的还是光秃秃的箭头
  */
 @Composable
@@ -136,7 +171,7 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     AppIconButton(onClick = onClick, modifier = modifier) {
         Icon(
-            MiuixIcons.Back,
+            AppIcons.Back,
             contentDescription = "返回",
             modifier = if (rtl) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
         )
@@ -146,12 +181,8 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 /**
  * 行内文字按钮（展开/收起、撤销、停止校验、书籍行尾的「加入」）：强调色文字、无底色，按下时压一层 Miuix 反馈。
  *
- * Miuix 的 `TextButton` 只收一个字符串、而且是**有底色**的按钮，不是这种文字链；这里自己排。
- * 按压压暗的那一块裁成 [AppShapes.radiusMedium] 的 squircle（和 Miuix 按钮同一种弯法）。
- * 不要拿它冒充 [PrimaryButton] / [SecondaryButton] —— 那是实心主操作。
- *
- * 可点高度保底 [Dimens.touchTarget]（文字本身只有一行高），左右留 [Dimens.gapM]。
- * 读屏角色要自己补（clickable 的 role）：不补的话读屏念不出「按钮」，听着不像能点的东西。
+ * 用 Miuix [Button] 的内容槽容纳多行文字、图标和加载提示。正常和禁用时底色都透明，
+ * 触控区至少 [Dimens.touchTarget]，文字放大时由内容撑高。
  *
  * @param contentColor 文字色。默认强调色；危险操作（停止、删除）传 `error`
  */
@@ -161,22 +192,25 @@ fun AppTextButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = Dimens.gapM),
-    contentColor: Color = MiuixTheme.colorScheme.primary,
+    contentColor: Color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val tint = if (enabled) contentColor else contentColor.copy(alpha = contentColor.alpha * DISABLED_ALPHA)
-    CompositionLocalProvider(LocalContentColor provides tint) {
-        Box(
-            modifier
-                .defaultMinSize(minHeight = Dimens.touchTarget)
-                .squircleClip(AppShapes.radiusMedium)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(contentPadding),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, content = content)
-        }
-    }
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        cornerRadius = AppShapes.radiusMedium,
+        minWidth = Dimens.touchTarget,
+        minHeight = Dimens.touchTarget,
+        insideMargin = contentPadding,
+        colors = ButtonDefaults.buttonColors(
+            color = Color.Transparent,
+            disabledColor = Color.Transparent,
+            contentColor = contentColor,
+            disabledContentColor = contentColor.copy(alpha = contentColor.alpha * DISABLED_ALPHA),
+        ),
+        content = content,
+    )
 }
 
 /**
@@ -191,7 +225,7 @@ fun AppTextButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = Dimens.gapM),
-    contentColor: Color = MiuixTheme.colorScheme.primary,
+    contentColor: Color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
 ) {
     AppTextButton(
         onClick = onClick,
@@ -227,7 +261,7 @@ private fun ButtonContent(text: String, loading: Boolean) {
     }
 }
 
-/** 禁用态内容的不透明度（与 Material / HyperOS 一致的 38%） */
+/** 图标和文字按钮禁用时保留原有不透明度的 38%。 */
 private const val DISABLED_ALPHA = 0.38f
 
 private fun Color.isSpecified(): Boolean = this != Color.Unspecified

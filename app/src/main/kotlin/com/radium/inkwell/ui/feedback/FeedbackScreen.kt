@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.feedback
 
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import androidx.activity.compose.BackHandler
@@ -9,13 +10,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import top.yukonga.miuix.kmp.icon.MiuixIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,10 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.state.ToggleableState
-import com.radium.inkwell.ui.components.ContentListItem
-import top.yukonga.miuix.kmp.basic.Checkbox
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +31,7 @@ import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackRepository
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.topBarScroll
@@ -50,16 +45,16 @@ import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.SettingGroup
+import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
+import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.settingsPageColor
 import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.AppScaffold
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.icon.extended.Ok
 
 @Composable
 fun FeedbackScreen(
@@ -69,7 +64,7 @@ fun FeedbackScreen(
     viewModel: FeedbackViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     val pickAttachments = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
         viewModel::addAttachments,
@@ -91,6 +86,7 @@ fun FeedbackScreen(
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
     AppScaffold(
+        avoidIme = true,
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         topBar = { AppTopBar("意见反馈", topBarScroll, onBack = leave, containerColor = pageColor) },
@@ -113,10 +109,6 @@ fun FeedbackScreen(
                 .fillMaxSize()
                 // 顶栏、导航栏的高度都垫在滚动内容首尾：内容能滚到玻璃顶栏和手势条下面（见 AppScaffold）
                 .padding(padding.horizontalOnly())
-                // padding 里已含导航栏高度：先把这份 inset 标成已消费，下面的 imePadding 才不会把导航栏那截再算一遍（键盘上方多一道空隙）
-                .consumeWindowInsets(padding)
-                // edge-to-edge 下窗口不再自动 resize，键盘会盖住提交按钮；让出 IME 高度
-                .imePadding()
                 .pageScroll()
                 .verticalScroll(rememberScrollState(), overscrollEffect = null)
                 .padding(
@@ -128,6 +120,7 @@ fun FeedbackScreen(
                 SettingRow(title = "反馈记录", position = groupPosition(0, 1), onClick = onOpenHistory)
             }
             SectionHeader("问题描述")
+            SettingFootnote("第一行会成为公开标题。请写明触发步骤、预期结果和实际情况。")
             SettingGroup {
                 SettingBlock {
                     Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
@@ -152,32 +145,26 @@ fun FeedbackScreen(
                     }
                 }
             }
-            // 提示放框外：写进 placeholder 的话一落笔就消失，第一行当标题这件事就看不见了
-            SettingFootnote("第一行会成为标题，尽量写得具体些：什么操作触发的、是必现还是偶发")
-
-            SectionHeader("联系方式")
+            SectionHeader("联系方式（选填）")
+            // 提示在输入框上方，键盘展开时仍能看到公开范围。
+            SettingFootnote(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
+                        append("问题描述和填写的联系方式会在开源仓库公开，任何人都能看到。")
+                    }
+                    append("不想公开联系方式可以留空，仍可在反馈记录中查看进展。")
+                },
+            )
             SettingGroup {
                 SettingBlock {
                     CompactTextField(
                         value = state.contact,
                         onValueChange = viewModel::setContact,
-                        placeholder = "邮箱、QQ 等（选填）",
+                        placeholder = "邮箱、QQ 等（填写后公开）",
                         readOnly = state.submitting || state.pending,
                     )
                 }
             }
-            // 这条警告不能省，也不能只写在副标题里：反馈会变成公开仓库里的一条 issue，
-            // 用户不可能自己知道这件事。他填邮箱时以为只有开发者看得到，实际全网可见 ——
-            // 必须在他填之前就说清楚，所以紧挨着联系方式。分量靠第一句加深，不靠图标
-            // （从前挂一个 ⓘ，是全页唯一带图标的一段，左边还差一截）
-            SettingFootnote(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
-                        append("反馈会作为一条 issue 公开发布在开源仓库，任何人都能看到。")
-                    }
-                    append("填了联系方式就等于公开它 —— 不想公开可以留空，我们仍会看到你的反馈，只是没法直接回复你。")
-                },
-            )
 
             SectionHeader("附件")
             SettingGroup {
@@ -205,20 +192,13 @@ fun FeedbackScreen(
 
             SectionHeader("问题定位")
             SettingGroup {
-                ContentListItem(
+                SwitchRow(
+                    title = "附带运行日志，帮助定位问题",
                     checked = state.attachLogs,
                     onCheckedChange = viewModel::setAttachLogs,
                     enabled = !state.submitting && !state.pending,
-                    leadingContent = {
-                        Checkbox(
-                            state = ToggleableState(state.attachLogs),
-                            onClick = null,
-                            modifier = Modifier.clearAndSetSemantics {},
-                        )
-                    },
-                ) {
-                    Text("附带运行日志，帮助定位问题")
-                }
+                    position = SettingGroupPosition.Alone,
+                )
             }
             SettingFootnote("包含最近的页面切换、关键操作、翻页及系统日志，经过基础脱敏，可能仍包含书名等信息；仅供开发者排查，不公开，上传后保留 30 天。本地操作日志限量保存最多 7 天；未开启日志记录时，系统日志仅提供当前可获取的快照。")
             if (state.pending) {
@@ -256,6 +236,7 @@ fun FeedbackScreen(
             text = "写好的反馈还没提交，离开后不会保留。",
             confirmText = "放弃",
             dismissText = "继续编辑",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmLeave = false
                 onBack()
@@ -279,7 +260,7 @@ private fun SubmittedState(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            MiuixIcons.Ok,
+            AppIcons.Ok,
             contentDescription = null,
             tint = MiuixTheme.colorScheme.primary,
             modifier = Modifier.size(Dimens.iconXL),

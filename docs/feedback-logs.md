@@ -13,17 +13,18 @@
 | `app.start / foreground / background / crash` | 区分应用会话、前后台和崩溃。崩溃记录异常类型及最多 8 个栈帧，不记录异常消息 |
 | `navigation.go / back / pop_to / visible` | 页面跳转请求与当前页面，记录稳定页面名及栈深，不记录路由参数 |
 | `book.open / open.ignored` | 打开书籍及被重复打开保护拦截的操作 |
-| `ui.click` | 阅读菜单的目录、换源、自动翻页、设置，以及搜索、刷新、同步、提交反馈等关键操作 |
+| `ui.click` | 阅读菜单的目录、换源、设置，以及搜索、刷新、同步、提交反馈等关键操作 |
 | `reader.input` | 点按、滑动松手、动画开始、提交、回滚、中断、边界拦截、读屏翻页、滚动跨页 |
-| `reader.input.volume / auto / menu_swipe` | 音量键、自动翻页和菜单滑动的程序化请求 |
+| `reader.input.volume / menu_swipe` | 音量键和菜单滑动的程序化请求 |
 | `reader.flip.commit_requested / blocked / page.shown` | 翻页提交请求、无法翻页的原因及最终显示的章节、页码和字符偏移 |
 | `reader.chapter.request / seek / chapter.load.start / chapter.load.end / chapter.load.failed` | 跳章、拖动进度及章节加载（含预取）的结果与耗时 |
 | `reader.chapter.load.network` | 前台网络章节的缓存读取、书源获取和落盘诊断 |
 | `reader.chapter.cache_upgrade` | 正文已显示后，旧纯文字缓存的后台补全结果 |
-| `reader.session.load.* / menu.toggle / sheet / settings.apply / source.* / auto_flip.*` | 进书、阅读面板、设置、换源与自动翻页状态 |
+| `reader.session.load.* / menu.toggle / sheet / settings.apply / source.*` | 进书、阅读面板、设置与换源状态 |
 | `reader.settings.paper_selected / paper_applied` | 接收到的纸张选择与实际生效的主题切换，只记录主题 ID |
 | `bookshelf.* / search.* / feedback.*` | 导入和移除数量、搜索耗时及失败数量、日志选项、附件数量和反馈结果，不记录输入值或附件名称 |
 | `bookshelf.ready` | 书架进入组合至首批数据和视图配置就绪的耗时及布局，可与继续阅读封面加载时间对照 |
+| `source.check.*` | 书源校验开始、前台服务启动或失败、进度、完成与停止原因。进度在完成数变化时最多每 10 秒记录一次，只含计数，不含书源和关键词 |
 | `bookshelf.continue.cover` | 继续阅读卡片前景与背景共用的缩略图加载结果、来源（内存、磁盘或网络）和耗时。不含地址或书名，不代表屏幕实际呈现时刻 |
 | `update.check.result` | 手动、启动或单次中转检查的实际来源、渠道、结果和失败状态码。限流时记录判断依据及重试时间；403/429 仅记录是否有 GitHub 请求标记或边缘验证标记，不保存原始响应 |
 | `webdav.sync.result / webdav.book_files.result` | 同步和文件传输结果、耗时、失败类别，以及文件成功、隐藏跳过和失败数量 |

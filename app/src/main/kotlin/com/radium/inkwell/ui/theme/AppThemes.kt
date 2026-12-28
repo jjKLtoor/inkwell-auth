@@ -25,14 +25,17 @@ data class ThemeConfig(
     val customDarkBg: Long = 0xFF17140F,
 )
 
-data class ThemePreset(
+class ThemePreset(
     val id: String,
     val label: String,
     /** 色板预览用 */
     val previewBg: Color,
     val previewAccent: Color,
-    val scheme: Colors,
-)
+    createScheme: () -> Colors,
+) {
+    // 色板只用这两个预览色，第一次预览或启用时才推导完整配色。
+    val scheme: Colors by lazy(createScheme)
+}
 
 object AppThemes {
     /**
@@ -65,36 +68,30 @@ object AppThemes {
                 HYPEROS, "HyperOS",
                 // 色板画的是卡片色（同其他浅色预设：预览底 = 卡片），HyperOS 浅色卡是纯白
                 Color(0xFFFFFFFF), Color(0xFF3482FF),
-                hyperOsScheme(dark = false),
-            ),
+            ) { hyperOsScheme(dark = false) },
             // 品牌色：墨褐 + 纸黄（HyperOS 预设之前的默认）
             ThemePreset(
                 LIGHT_PAPER, "暖纸",
                 Color(0xFFFFFBEB), Color(0xFF92400E),
-                schemeFrom(Color(0xFF92400E), Color(0xFFFFFBEB), dark = false),
-            ),
+            ) { schemeFrom(Color(0xFF92400E), Color(0xFFFFFBEB), dark = false) },
             ThemePreset(
                 LIGHT_WHITE, "净白",
                 Color(0xFFFFFFFF), Color(0xFF2B3A55),
-                schemeFrom(Color(0xFF2B3A55), Color(0xFFFFFFFF), dark = false),
-            ),
+            ) { schemeFrom(Color(0xFF2B3A55), Color(0xFFFFFFFF), dark = false) },
             ThemePreset(
                 LIGHT_BAMBOO, "青竹",
                 Color(0xFFF2F7EE), Color(0xFF3E6B4F),
-                schemeFrom(Color(0xFF3E6B4F), Color(0xFFF2F7EE), dark = false),
-            ),
+            ) { schemeFrom(Color(0xFF3E6B4F), Color(0xFFF2F7EE), dark = false) },
             // 比暖纸更沉，像旧书的封皮
             ThemePreset(
                 LIGHT_KRAFT, "牛皮",
                 Color(0xFFF7EEDD), Color(0xFF7C4A21),
-                schemeFrom(Color(0xFF7C4A21), Color(0xFFF7EEDD), dark = false),
-            ),
+            ) { schemeFrom(Color(0xFF7C4A21), Color(0xFFF7EEDD), dark = false) },
             // 冷调中性灰，给嫌暖色"发黄"的人
             ThemePreset(
                 LIGHT_MIST, "晨雾",
                 Color(0xFFF4F6F8), Color(0xFF4A5A6A),
-                schemeFrom(Color(0xFF4A5A6A), Color(0xFFF4F6F8), dark = false),
-            ),
+            ) { schemeFrom(Color(0xFF4A5A6A), Color(0xFFF4F6F8), dark = false) },
         )
     }
 
@@ -103,34 +100,28 @@ object AppThemes {
             ThemePreset(
                 HYPEROS, "HyperOS",
                 Color(0xFF000000), Color(0xFF277AF7),
-                hyperOsScheme(dark = true),
-            ),
+            ) { hyperOsScheme(dark = true) },
             ThemePreset(
                 DARK_WARM, "暖黑",
                 Color(0xFF17140F), Color(0xFFE8A33D),
-                schemeFrom(Color(0xFFE8A33D), Color(0xFF17140F), dark = true),
-            ),
+            ) { schemeFrom(Color(0xFFE8A33D), Color(0xFF17140F), dark = true) },
             // OLED 上黑像素不点亮，省电
             ThemePreset(
                 DARK_BLACK, "纯黑",
                 Color(0xFF000000), Color(0xFF9E9E9E),
-                schemeFrom(Color(0xFF9E9E9E), Color(0xFF000000), dark = true),
-            ),
+            ) { schemeFrom(Color(0xFF9E9E9E), Color(0xFF000000), dark = true) },
             ThemePreset(
                 DARK_INKBLUE, "墨蓝",
                 Color(0xFF10151F), Color(0xFF7C9CD0),
-                schemeFrom(Color(0xFF7C9CD0), Color(0xFF10151F), dark = true),
-            ),
+            ) { schemeFrom(Color(0xFF7C9CD0), Color(0xFF10151F), dark = true) },
             ThemePreset(
                 DARK_MOSS, "苔绿",
                 Color(0xFF10170F), Color(0xFF7FB086),
-                schemeFrom(Color(0xFF7FB086), Color(0xFF10170F), dark = true),
-            ),
+            ) { schemeFrom(Color(0xFF7FB086), Color(0xFF10170F), dark = true) },
             ThemePreset(
                 DARK_PLUM, "紫檀",
                 Color(0xFF17111A), Color(0xFFB593C9),
-                schemeFrom(Color(0xFFB593C9), Color(0xFF17111A), dark = true),
-            ),
+            ) { schemeFrom(Color(0xFFB593C9), Color(0xFF17111A), dark = true) },
         )
     }
 
@@ -325,18 +316,18 @@ object AppThemes {
     }
 
     /**
-     * [color] 放在 [on] 上不够 4.5:1 时，往远离底色的一端（黑白里对比更高的那头）一点点推。
+     * [color] 放在 [on] 上不够 [minRatio] 时，往远离底色的一端（黑白里对比更高的那头）一点点推。
      * 淡强调底上的强调色字（下拉菜单选中项）、提示胶囊上的操作键（AppSnackbar）都要读得清。
      *
      * 往哪头推按「黑、白谁在这块底上对比更高」定，不按亮度过不过 0.5：两者打平的地方在相对亮度 0.18 左右，
      * 0.18~0.5 之间的中灰底（深色主题的浅色玻璃胶囊透出底下的黑）按 0.5 判会往白推，推到纯白也够不上 4.5:1。
      */
-    fun readableOn(color: Color, on: Color): Color {
+    fun readableOn(color: Color, on: Color, minRatio: Float = 4.5f): Color {
         val target = if (contrast(Color.Black, on) >= contrast(Color.White, on)) Color.Black else Color.White
         var t = 0f
         var c = color
-        while (contrast(c, on) < 4.5f && t < 1f) {
-            t += 0.05f
+        while (contrast(c, on) < minRatio && t < 1f) {
+            t = (t + 0.05f).coerceAtMost(1f)
             c = mixSrgb(color, target, t)
         }
         return c
@@ -358,7 +349,7 @@ object AppThemes {
         )
     }
 
-    private fun contrast(a: Color, b: Color): Float {
+    internal fun contrast(a: Color, b: Color): Float {
         val l1 = maxOf(a.luminance(), b.luminance()) + 0.05f
         val l2 = minOf(a.luminance(), b.luminance()) + 0.05f
         return l1 / l2

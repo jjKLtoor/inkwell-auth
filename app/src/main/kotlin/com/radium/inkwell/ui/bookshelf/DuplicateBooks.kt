@@ -37,6 +37,7 @@ import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIconButton
@@ -69,10 +70,6 @@ import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Copy
-import top.yukonga.miuix.kmp.icon.extended.Hide
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -94,7 +91,7 @@ internal fun DuplicateHintCard(
 ) {
     val press = remember { MutableInteractionSource() }
     val covers = remember(groups) {
-        groups.asSequence().flatMap { it.books }.take(HINT_COVERS).map { it.title to it.coverPath }.toList()
+        groups.asSequence().flatMap { it.books }.take(HINT_COVERS).map { it.displayTitle to it.displayCoverPath }.toList()
     }
     CoverMosaicGlassCard(covers = covers, modifier = modifier.fillMaxWidth().sinkOnPress(press)) {
         val content = LocalContentColor.current
@@ -110,7 +107,7 @@ internal fun DuplicateHintCard(
                 .padding(start = Dimens.listHorizontal, end = Dimens.gapXS, top = Dimens.gapM, bottom = Dimens.gapM),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(MiuixIcons.Copy, contentDescription = null, tint = content, modifier = Modifier.size(Dimens.iconMd))
+            Icon(AppIcons.Copy, contentDescription = null, tint = content, modifier = Modifier.size(Dimens.iconMd))
             // 玻璃上的字统一一种颜色（见 CoverMosaicGlassCard），层级靠字号拉开
             Column(Modifier.weight(1f).padding(horizontal = Dimens.gapM)) {
                 Text(
@@ -126,7 +123,7 @@ internal fun DuplicateHintCard(
                 )
             }
             AppIconButton(onClick = onDismiss, contentColor = content) {
-                Icon(MiuixIcons.Close, contentDescription = "不再提示这几组重复的书")
+                Icon(AppIcons.Close, contentDescription = "不再提示这几组重复的书")
             }
         }
     }
@@ -197,13 +194,15 @@ internal fun DuplicateBooksSheet(
             }
             if (groups.isEmpty()) {
                 EmptyState(
-                    icon = MiuixIcons.Copy,
+                    icon = AppIcons.Copy,
                     title = "没有重复的书",
                     modifier = Modifier.heightIn(max = listMax),
                 )
             } else {
-                // 视口裁成卡的圆上角：一滚，顶上切过的是卡中间的行，不裁的话卡顶是一刀直线（见 CardViewport）
-                CardViewport(Modifier.padding(top = Dimens.gapS).heightIn(max = listMax)) {
+                CardViewport(
+                    modifier = Modifier.weight(1f, fill = false).padding(top = Dimens.gapS).heightIn(max = listMax),
+                    clipBottom = true,
+                ) {
                     LazyColumn(
                         modifier = Modifier.pageScroll(),
                         overscrollEffect = null,
@@ -262,6 +261,7 @@ internal fun DuplicateBooksSheet(
                 title = "删除 $removing 本重复的书",
                 text = "其中 $removingLocal 本是本地导入的书，书文件会一起删掉，删了找不回来。留下的那份不受影响。",
                 confirmText = "删除",
+                closeOnConfirm = true,
                 onConfirm = {
                     confirmLocal = false
                     dismiss { onApply(merges) }
@@ -297,8 +297,8 @@ private fun DuplicateCopyRow(
         colors = ContentListDefaults.plainColors(),
         leadingContent = {
             BookCover(
-                title = book.title,
-                coverModel = book.coverPath,
+                title = book.displayTitle,
+                coverModel = book.displayCoverPath,
                 modifier = Modifier
                     .size(Dimens.coverThumbWidth, Dimens.coverThumbHeight)
                     .graphicsLayer { alpha = if (removing) REMOVING_COVER_ALPHA else 1f },
@@ -349,7 +349,7 @@ private fun DuplicateCopyRow(
             // 同书架封面左上角那个：隐藏区开着时才会有隐藏的书进到这里
             if (book.hidden) {
                 Icon(
-                    MiuixIcons.Hide,
+                    AppIcons.Hide,
                     contentDescription = "已隐藏",
                     modifier = Modifier.size(Dimens.iconSm),
                     tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,

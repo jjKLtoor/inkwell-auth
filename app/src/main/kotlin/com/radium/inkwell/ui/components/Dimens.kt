@@ -80,6 +80,7 @@ object Dimens {
      * 多行输入框默认只有一行高，看着和单行框一模一样，用户写两句就停了。
      */
     val textAreaMinHeight = 160.dp
+    val replyTextAreaMinHeight = 76.dp
 
     // ---- 图标 ----
     /** 18dp。行内的小标记（已隐藏、已缓存） */
@@ -124,19 +125,16 @@ object Dimens {
      * Miuix `IconButton` 默认只有 40dp，[AppIconButton] 把它抬到这个数。
      */
     val touchTarget = 48.dp
+    val textTabMinWidth = 56.dp
+    val tabIndicatorHeight = 2.dp
+    val compactChoiceHeight = 28.dp
     /** 主题色板 / 图标预览的色块（52dp；图标预览按 squircle 裁，见 AppIconSheet） */
     val swatch = 52.dp
+    /** 阅读配色弹窗中可拖动取色的色板高度。 */
+    val paperPaletteHeight = 112.dp
     /** 列表里的书封缩略图 */
     val coverThumbWidth = 48.dp
     val coverThumbHeight = 64.dp
-    /**
-     * 订阅页文章行的配图缩略图（4:3 横的）。书封那一对是竖的 3:4：文章配图大多是横图，塞进竖框裁掉大半，
-     * 只剩中间一条看不出是什么。高度对齐两行标题 + 一行来源的高度
-     */
-    val articleThumbWidth = 80.dp
-    val articleThumbHeight = 60.dp
-    /** 「有新东西」的小红点（书架「继续阅读」卡上的「● 3 章更新」）：只是个点，不是数字角标 */
-    val newDot = 8.dp
     /** 详情 / 预览页书封（3:4） */
     val coverDetailWidth = 96.dp
     val coverDetailHeight = 128.dp
@@ -149,6 +147,8 @@ object Dimens {
     val bookshelfGridMin = 96.dp
     val bookshelfGridMin4 = 76.dp
     val bookshelfGridMin5 = 60.dp
+    /** 书架浮动播放条的最大宽度，较窄的书架栏按可用空间缩放。 */
+    val shelfSpeechPlayerMaxWidth = 288.dp
     /** 进书 splash 居中显示的书封。3:4，比列表缩略图大一档，但**远不到铺满**（铺满会被拉糊） */
     val readerSplashCoverWidth = 120.dp
     val readerSplashCoverHeight = 160.dp
@@ -184,14 +184,10 @@ object Dimens {
     val readerBatteryIconHeight = 12.dp
     val readerBatteryPreviewMinWidth = 56.dp
     /**
-     * 阅读页选字的两个手柄（SelectionHandles）：从字底伸下来的那截竖线，和末端圆点的直径。
-     * 能拖的范围不看圆点多大，以圆点为心、半个 [touchTarget] 为半径
+     * 水滴手柄的尖端贴着选字边界。圆弧中心离尖端的距离同时用于计算拖动触区和工具条避让。
      */
-    val selectionHandleStem = 8.dp
-    val selectionHandleKnob = 12.dp
-    /**
-     * 选字操作条要让出的高度（ReaderScreen）：手柄离页眉或页脚不到这么远，操作条就换到另一头，别盖住手柄。
-     * 是操作条（图标 + 字两行的药丸）的高度再加一截余量
-     */
-    val selectionToolbarClearance = 96.dp
+    val selectionHandleCenterOffset = 8.dp
+    val selectionHandleWidth = 12.dp
+    /** 阅读纸面译文卡在横屏和平板上的宽度上限。 */
+    val selectionTranslationMaxWidth = 440.dp
 }
